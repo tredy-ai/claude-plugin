@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/tredy-pretool.sh\"",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/tredy-hook.mjs", "pre"],
             "timeout": 10
           }
         ]
@@ -18,8 +19,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/tredy-posttool.sh\"",
-            "timeout": 10
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/tredy-hook.mjs", "post"],
+            "timeout": 10,
+            "async": true
           }
         ]
       }

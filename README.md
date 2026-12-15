@@ -39,7 +39,7 @@ Your API key is kept in Claude Code's credential store, not in a settings file.
 
 ## If Tredy can't be reached
 
-Your work is never stopped by Tredy being unavailable. If the key or the address is missing, or Tredy doesn't answer within 3 seconds, the action goes ahead without a check.
+Your work is never stopped by Tredy being unavailable. If the key or the address is missing, or Tredy doesn't answer within 3 seconds, the action goes ahead without a check. The report after an action runs in the background, so you never wait for it.
 
 ## What it never does
 
@@ -49,7 +49,9 @@ The plugin reads your key and address only from its install settings, never from
 
 ## Requirements
 
-`bash`. With `jq` installed, the check also sends who and where (user, computer, repo, branch, model) and the after-action report is sent; without `jq`, both are skipped.
+Node.js 18 or later, found as `node` on your PATH. Without it, Claude Code warns that the Tredy plugin didn't check the action, and the action goes ahead.
+
+Behind a proxy, Tredy uses your `HTTPS_PROXY` and `NO_PROXY` settings with Node.js 22.21 or 24.5 and later. With an older Node.js, Claude Code shows that Tredy didn't check the action. If your network inspects TLS, Tredy also trusts your computer's own certificates (Node.js 22.15 or later), or the file in `NODE_EXTRA_CA_CERTS`.
 
 ## Already installed by hand?
 
