@@ -41,10 +41,16 @@ Your API key is kept in Claude Code's credential store, not in a settings file.
 
 Your work is never stopped by Tredy being unavailable. If the key or the address is missing, or Tredy doesn't answer within 3 seconds, the action goes ahead without a check.
 
+## What it never does
+
+It never approves an action and never changes one. It only passes on Tredy's block, or Tredy's request that you confirm. Any other answer leaves Claude Code's own permission rules in charge.
+
+The plugin reads your key and address only from its install settings, never from files on your computer.
+
 ## Requirements
 
-`bash` and `curl`. `jq` or `python3` is needed for the after-action report; without either, that report is skipped.
+`bash` and `curl`. With `jq` installed, the check also sends who and where (user, computer, repo, branch, model) and the after-action report is sent; without `jq`, both are skipped.
 
 ## Already installed by hand?
 
-If you set up Tredy with `~/.claude/tredy.env` and the hooks in `~/.claude/settings.json`, remove those hooks after installing the plugin, so each action isn't checked twice.
+If you set up Tredy's hooks by hand in your Claude Code settings, remove them after installing the plugin, so each action isn't checked twice.

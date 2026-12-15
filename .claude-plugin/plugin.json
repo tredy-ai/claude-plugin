@@ -1,7 +1,7 @@
 {
   "name": "tredy",
   "displayName": "Tredy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Checks every Claude Code action against your organization's rules in Tredy: lets it through and logs it, blocks it with the rule and the reason, or holds it for an approver.",
   "author": {
     "name": "Tredy",
@@ -18,11 +18,6 @@
     "guardrails",
     "audit"
   ],
-  "network": {
-    "hosts": [
-      "api.tredy.ai"
-    ]
-  },
   "userConfig": {
     "api_key": {
       "type": "string",
