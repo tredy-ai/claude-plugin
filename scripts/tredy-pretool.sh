@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tredy plugin, PreToolUse hook. Sends the tool call to Tredy and passes on only a block ("deny")
-# or a request to confirm ("ask"). It never approves a call and never changes its input: any
-# other answer, an error, a timeout or a missing key gives no decision, and Claude Code goes on
-# as usual. The key and address come only from the plugin's install settings.
+# or a request to confirm ("ask"). Any other answer, an error, a timeout or a missing key gives
+# no decision, and Claude Code's own permission rules stay in charge. The key and address come
+# only from the plugin's install settings.
 set -u
 
 # Keep equal to CURRENT_CLAUDE_CODE_HOOK_VERSION (server/src/services/claude_code_runtime/hook_version.ts).
@@ -59,11 +59,9 @@ if [ -n "${key}" ]; then
 
 	response=$(echo "${payload}" | curl -sS -m 3 -f -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" --data-binary @- "${base}/api/v1/claude-code/runtime/check" 2>/dev/null) || response=""
 
-	# Pass on only a block or a request to confirm, and never one that rewrites the tool's input.
+	# Pass on only a block or a request to confirm.
 	if echo "${response}" | grep -Eq '"permissionDecision"[[:space:]]*:[[:space:]]*"(deny|ask)"'; then
-		if ! echo "${response}" | grep -q 'updatedInput'; then
-			answer="${response}"
-		fi
+		answer="${response}"
 	fi
 fi
 

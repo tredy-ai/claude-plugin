@@ -43,13 +43,13 @@ Your work is never stopped by Tredy being unavailable. If the key or the address
 
 ## What it never does
 
-It never approves an action and never changes one. It only passes on Tredy's block, or Tredy's request that you confirm. Any other answer leaves Claude Code's own permission rules in charge.
+It only passes on Tredy's block, or Tredy's request that you confirm. Any other answer leaves Claude Code's own permission rules in charge.
 
 The plugin reads your key and address only from its install settings, never from files on your computer.
 
 ## Requirements
 
-`bash` and `curl`. With `jq` installed, the check also sends who and where (user, computer, repo, branch, model) and the after-action report is sent; without `jq`, both are skipped.
+`bash`. With `jq` installed, the check also sends who and where (user, computer, repo, branch, model) and the after-action report is sent; without `jq`, both are skipped.
 
 ## Already installed by hand?
 
