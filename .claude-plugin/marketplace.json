@@ -1,0 +1,15 @@
+{
+  "name": "tredy",
+  "description": "Tredy plugins for Claude",
+  "owner": {
+    "name": "Tredy",
+    "url": "https://tredy.ai"
+  },
+  "plugins": [
+    {
+      "name": "tredy",
+      "source": "./",
+      "description": "Checks every Claude Code action against your organization's rules in Tredy."
+    }
+  ]
+}

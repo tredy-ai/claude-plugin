@@ -1,0 +1,41 @@
+{
+  "name": "tredy",
+  "displayName": "Tredy",
+  "version": "0.1.0",
+  "description": "Checks every Claude Code action against your organization's rules in Tredy: lets it through and logs it, blocks it with the rule and the reason, or holds it for an approver.",
+  "author": {
+    "name": "Tredy",
+    "url": "https://tredy.ai"
+  },
+  "homepage": "https://tredy.ai",
+  "repository": "https://github.com/tredy-ai/claude-plugin",
+  "license": "Proprietary",
+  "keywords": [
+    "governance",
+    "compliance",
+    "security",
+    "policy",
+    "guardrails",
+    "audit"
+  ],
+  "network": {
+    "hosts": [
+      "api.tredy.ai"
+    ]
+  },
+  "userConfig": {
+    "api_key": {
+      "type": "string",
+      "title": "Tredy API key",
+      "description": "From Tredy: Connectors > Claude Code > Create key. Stored in Claude Code's credential store.",
+      "sensitive": true,
+      "required": true
+    },
+    "tredy_url": {
+      "type": "string",
+      "title": "Tredy API address",
+      "description": "Leave as is unless your organization runs its own Tredy deployment.",
+      "default": "https://api.tredy.ai"
+    }
+  }
+}
