@@ -115,6 +115,8 @@ check "and the hook ends normally" "$?" 0
 check "and says nothing else" "$(pre "${closed}" key-one Bash t1 2>&1 | grep -c .)" 1
 check "its message has the rule and the reason" "$(pre "${closed}" key-one Bash t1)" \
 	'*"Tredy blocked this action. Rule: Example: no shell commands. Made-up reason."*'
+check "though the rules have one that allows it, listed first" \
+	"$(rules '' | grep -c '"rules":\[{"id":7,[^{]*"actions":\["Bash"\],[^{]*"decision":"allow"')" 1
 check "a hold rule asks a person" "$(pre "${closed}" key-one Write t1)" "${ask}"
 check "an action no rule stops goes ahead silently" "$(pre "${closed}" key-one Read t1)" '{}'
 check "a rule with an exception for a kind of data, or for a department, is left to Tredy" "$(pre "${closed}" key-one Edit t1)" "${unchecked}"
@@ -336,6 +338,10 @@ for answer in deny ask; do
 	check "Tredy's ${answer} decides over a hold here" "$(pre "${url}" key-one Write t5)" "*\"${answer}\"*from Tredy*"
 	check "and only its confirmation is sent" "$(requests | grep /ack)" "POST */ack  {\"tool_use_id\":\"t5\",\"permission_decision\":\"${answer}\",*"
 done
+
+synced "${url}" key-one
+echo '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"from Tredy"}}' >"${server}/check"
+check "a hold here stands when Tredy says allow" "$(pre "${url}" key-one Write t5)" "${ask}"
 
 synced "${url}" key-one
 echo 403 >"${server}/check-status"
