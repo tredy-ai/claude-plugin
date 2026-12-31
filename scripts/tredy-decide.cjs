@@ -2,11 +2,14 @@
 // tredy-pretool.sh runs it. Anything that goes wrong ends in a non-zero exit with nothing on stdout, and the hook
 // then asks Tredy as if this file weren't here.
 //
-//   node tredy-decide.cjs <bundle> < hook-input   Prints four lines: allow, hold or block; the bundle's hash;
-//                                                 the call's tool_use_id (may be empty); the JSON for Claude Code.
+//   node tredy-decide.cjs <bundle> < hook-input   Prints four lines: allow, hold, block or partial; the
+//                                                 bundle's hash; the call's tool_use_id (may be empty); the JSON for
+//                                                 Claude Code. Partial: no rule stops the call here, but one that
+//                                                 only Tredy can evaluate might.
 //   node tredy-decide.cjs --check <file> <headers>  Prints "usable" when the file is a bundle this hook can use, and
-//                                                 the one the answer's headers name; "unusable" when it isn't.
-//                                                 Nothing means the check itself didn't finish.
+//                                                 the one the answer's headers name; "unusable" when it is another
+//                                                 bundle; "no bundle" when it is something else, such as a proxy's
+//                                                 page. Nothing means the check itself didn't finish.
 "use strict";
 
 const fs = require("node:fs");
@@ -19,6 +22,11 @@ function readBundle(path) {
 	return bundle;
 }
 
+/** Whether an exception is for a kind of data or for a department. */
+function needsMoreThanTheTool(exception) {
+	return exception.dataCategory !== undefined || Boolean(exception.departmentId);
+}
+
 /**
  * Whether this computer can't evaluate a rule the way it is meant, because the rule needs something eventFor() doesn't
  * know. Such a rule is left out here, and only Tredy decides it. All of them:
@@ -28,14 +36,30 @@ function readBundle(path) {
  */
 function onlyTredyCanEvaluate(rule) {
 	return (
-		rule.exceptions.some(each => each.dataCategory !== undefined || each.departmentId) ||
+		rule.exceptions.some(needsMoreThanTheTool) ||
 		(rule.dataCategories.length > 0 && !rule.dataCategories.some(each => each.trim().toLowerCase() === "any"))
 	);
 }
 
+const stops = result => result.decision === "approve" || result.decision === "block";
+
+/**
+ * The evaluator's result, and whether it is partial: nothing stops the call here, but a rule would if the data, the
+ * actor and their department were the ones it is about. That is asked by evaluating the rules without those limits.
+ */
 function evaluateHere(toolName, bundle) {
-	const rules = bundle.rules.filter(rule => !onlyTredyCanEvaluate(rule));
-	return evaluate(eventFor(toolName), { ...bundle, rules }, {}, Date.now());
+	const now = Date.now();
+	const decide = rules => evaluate(eventFor(toolName), { ...bundle, rules }, {}, now);
+	const result = decide(bundle.rules.filter(rule => !onlyTredyCanEvaluate(rule)));
+	const widest = decide(
+		bundle.rules.map(rule => ({
+			...rule,
+			dataCategories: [],
+			scope: { type: "org" },
+			exceptions: rule.exceptions.filter(each => !needsMoreThanTheTool(each)),
+		}))
+	);
+	return { ...result, partial: !stops(result) && stops(widest) };
 }
 
 /**
@@ -59,28 +83,34 @@ function eventFor(toolName) {
 function messageFor(decision, result, bundle) {
 	const rule = bundle.rules.find(each => each.id === result.decidingRuleId);
 	const what = decision === "block" ? "Tredy blocked this action." : "Tredy asks you to confirm this action.";
-	const parts = [what, `Rule: ${rule?.name || result.decidingRuleId}`, rule?.reason, result.explain];
+	const parts = [what, `Rule: ${rule?.name || result.decidingRuleId}`, rule?.reason];
 	return parts
 		.filter(part => typeof part === "string" && part.trim())
 		.map(part => part.trim().replace(/([^.!?])$/, "$1."))
 		.join(" ");
 }
 
-function isUsable(path, headersPath) {
+/** What a downloaded file is: "usable", "unusable" or "no bundle". */
+function check(path, headersPath) {
+	let version;
+	try {
+		version = JSON.parse(fs.readFileSync(path, "utf8")).schemaVersion;
+	} catch {}
+	if (version === undefined) return "no bundle";
 	try {
 		const bundle = readBundle(path);
 		evaluateHere("Bash", bundle);
 		const named = /^etag:.*?([0-9a-f]{64})/im.exec(fs.readFileSync(headersPath, "utf8"))?.[1];
-		return !named || named === bundle.hash;
+		return !named || named === bundle.hash ? "usable" : "unusable";
 	} catch {
-		return false;
+		return "unusable";
 	}
 }
 
 function main() {
 	const [file, ...checked] = process.argv.slice(2);
 	if (file === "--check") {
-		process.stdout.write(isUsable(...checked) ? "usable\n" : "unusable\n");
+		process.stdout.write(`${check(...checked)}\n`);
 		return;
 	}
 	const bundle = readBundle(file);
@@ -90,9 +120,10 @@ function main() {
 	if (hookEventName !== "PreToolUse" || !toolName) throw new Error("not a tool call to decide");
 
 	const result = evaluateHere(toolName, bundle);
-	const decision = { allow: "allow", monitor: "allow", approve: "hold", block: "block" }[result.decision];
+	const allow = result.partial ? "partial" : "allow";
+	const decision = { allow, monitor: allow, approve: "hold", block: "block" }[result.decision];
 	if (!decision) throw new Error("unknown decision");
-	const reason = decision === "allow" ? "" : messageFor(decision, result, bundle);
+	const reason = stops(result) ? messageFor(decision, result, bundle) : "";
 	const output = reason
 		? {
 				hookSpecificOutput: {

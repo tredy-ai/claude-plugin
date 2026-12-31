@@ -49,6 +49,15 @@ synced() { # url, key: as after a sync a moment ago, so no refresh is due.
 	date +%s >"${file}.tried"
 }
 
+rules() { # JavaScript that changes `bundle`; only(id, change) keeps one rule, changed. Prints the made-up rules after it.
+	node -e '
+		const bundle = require(process.argv[1]);
+		const only = (id, change) => (bundle.rules = bundle.rules.filter(rule => rule.id === id).map(rule => ({ ...rule, ...change })));
+		eval(process.argv[2]);
+		console.log(JSON.stringify(bundle));
+	' "${here}/bundle.json" "$1"
+}
+
 due() { echo 0 >"${file}.tried"; } # The next action asks for the bundle again.
 
 aged() { # hours: as if the last answer that confirmed the cached bundle was that long ago.
@@ -100,7 +109,7 @@ check "its message has the rule and the reason" "$(pre "${closed}" key-one Bash 
 	'*"Tredy blocked this action. Rule: Example: no shell commands. Made-up reason."*'
 check "a hold rule asks a person" "$(pre "${closed}" key-one Write t1)" "${ask}"
 check "an action no rule stops goes ahead silently" "$(pre "${closed}" key-one Read t1)" '{}'
-check "a rule with an exception for a kind of data, or for a department, is left to Tredy" "$(pre "${closed}" key-one Edit t1)" '{}'
+check "a rule with an exception for a kind of data, or for a department, is left to Tredy" "$(pre "${closed}" key-one Edit t1)" "${unchecked}"
 check "another key doesn't read these rules" "$(pre "${closed}" key-two Bash t1)" "${unchecked}"
 check "another address doesn't read these rules" "$(pre "http://127.0.0.1:2" key-one Bash t1)" "${unchecked}"
 
@@ -110,6 +119,29 @@ done
 check "without node, the hook does what it did before" \
 	"$(hook tredy-pretool.sh "${closed}" key-one "${work}/bin" PreToolUse Bash t1)" "${unchecked}"
 
+later="2999-01-01T00:00:00.000Z"
+department='scope: { type: "department", id: "7" }'
+while IFS='|' read -r what change expected; do
+	synced "${closed}" key-one
+	rules "${change}" >"${file}"
+	check "left to Tredy, and that is said: ${what}" "$(pre "${closed}" key-one Bash t1)" "${expected}"
+done <<EOF
+a rule for a department|only(1, { ${department} })|${unchecked}
+a rule for an agent|only(1, { scope: { type: "agent", id: "7" } })|${unchecked}
+a rule for a service|only(1, { scope: { type: "service", id: "7" } })|${unchecked}
+a rule for a kind of data|only(1, { dataCategories: ["personal"] })|${unchecked}
+an exception for a kind of data|only(1, { exceptions: [{ id: "a", dataCategory: "public", expiresAt: "${later}" }] })|${unchecked}
+an exception for a department|only(1, { exceptions: [{ id: "a", action: "Bash", departmentId: "7", expiresAt: "${later}" }] })|${unchecked}
+but not for a rule that stops nothing|only(1, { ${department}, decision: "allow" })|{}
+but not for a rule that only watches|only(1, { ${department}, mode: "watch" })|{}
+but not for a rule for another tool|only(1, { ${department}, actions: ["Edit"] })|{}
+but not for a rule for another channel|only(1, { ${department}, channels: ["mcp"] })|{}
+EOF
+synced "${closed}" key-one
+rules "bundle.rules.push({ ...bundle.rules.find(rule => rule.id === 1), id: 9, ${department} })" >"${file}"
+check "a block here stands when another rule is left to Tredy" "$(pre "${closed}" key-one Bash t1)" "${deny}"
+
+synced "${closed}" key-one
 slow_node 1.2
 check "a node that takes over a second to start still stops the command" "$(slow_pre "${closed}" key-one Bash t1)" "${deny}"
 slow_node 8
@@ -183,6 +215,12 @@ check "an allow still asks Tredy" "$(printf '%s\n' "${got}" | grep -c /runtime/c
 check "an allow sends no report" "$(printf '%s\n' "${got}" | grep -c /ack)" 0
 check "a file's text is never sent" "$(printf '%s\n' "${got}" | grep -c 'the text')" 0
 
+synced "${url}" key-one
+rules "only(1, { ${department} })" >"${file}"
+check "a rule left to Tredy, and Tredy allows" "$(pre "${url}" key-one Bash t1)" '{}'
+echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"from Tredy"}}' >"${server}/check"
+check "a rule left to Tredy, and Tredy blocks" "$(pre "${url}" key-one Bash t1)" '*"deny"*from Tredy*'
+
 refreshed() { # One action that asks for the bundle, and the wait for the answer.
 	due
 	pre "${url}" key-one Read t1 >/dev/null
@@ -207,13 +245,28 @@ echo 503 >"${server}/bundle-status"
 refreshed
 check "a 304 starts the day again" "$(pre "${url}" key-one Bash t1)" "${deny}"
 
-for case in "404" "a newer schema" "not JSON" "another hash than its header"; do
+for page in '<html>portal' '{"signIn":true}'; do
+	synced "${url}" key-one
+	due
+	echo 200 >"${server}/bundle-status"
+	echo "${page}" >"${server}/bundle"
+	echo '<html>portal' >"${server}/check"
+	check "a proxy answers everything with ${page}: the command is stopped" "$(pre "${url}" key-one Bash t1)" "${deny}"
+	check "Tredy was asked for the rules" "$(count "$(requests)" /policy/bundle)" 1
+	check "the cached rules are kept" "$(cmp "${here}/bundle.json" "${file}" 2>&1)" ""
+	check "and still stop the command" "$(pre "${url}" key-one Bash t1)" "${deny}"
+	aged 25
+	refreshed
+	check "but not for longer than a day" "$(find "${data}" -name '*.json')" ""
+done
+
+for case in "404" "a newer schema" "a rule it can't read" "another hash than its header"; do
 	synced "${url}" key-one
 	echo 200 >"${server}/bundle-status"
 	case "${case}" in
 		404) echo 404 >"${server}/bundle-status" ;;
 		"a newer schema") sed 's/"schemaVersion": 3/"schemaVersion": 4/' "${here}/bundle.json" >"${server}/bundle" ;;
-		"not JSON") echo '<html>' >"${server}/bundle" ;;
+		"a rule it can't read") rules 'only(1, { kind: "new" })' >"${server}/bundle" ;;
 		*) printf 'cd%.0s' {1..32} >"${server}/bundle-etag" ;;
 	esac
 	refreshed
