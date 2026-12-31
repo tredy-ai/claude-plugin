@@ -35,7 +35,7 @@ The copy is fetched with your first action and kept in the plugin's data folder,
 | Tredy's answer | What happens to the copy |
 | --- | --- |
 | No answer | It stays in use, however old it is. |
-| An error, such as Tredy not being able to put the rules together, or a refused key | It stays in use until a day after Tredy last confirmed it, and is then deleted. |
+| An error, such as Tredy not being able to put the rules together, or a refused key. Also when your computer is too slow to check new rules | It stays in use until a day after Tredy last confirmed it, and is then deleted. |
 | Rules this version of the plugin can't read, or no such service | It is deleted at once. Update the plugin if this lasts. |
 
 Without a copy, only Tredy checks.
@@ -59,7 +59,7 @@ The check on your computer knows less than Tredy does:
 
 **After an action:** the tool name, its input without file contents, the working folder, the session id and the action's id. It never sends the tool's output.
 
-**When your computer decided:** the action's id, what happened (stopped, held, done or failed), which version of the rules was used, and the version of the hook. This is sent as well as the check above. An action your computer held and that then ran sends this in place of the after-action report.
+**When your computer decided:** the action's id, what happened (stopped, held, done or failed), which version of the rules was used, and the version of the hook. After a block, it follows the check above, once Tredy has answered that. An action your computer held and that then ran sends this in place of the after-action report.
 
 **To get the rules:** your API key, and which version of the rules it already has.
 
@@ -76,7 +76,7 @@ Without a copy of the rules, or without `node`, the action goes ahead without a 
 `bash` and `curl`.
 
 - `node` (16 or newer) is needed for the check on your computer. Without it, or when the check takes longer than a second, only Tredy checks.
-- `jq` or `python3` is needed for the check by Tredy and for the after-action report. Without either, those are skipped, and Claude Code says an action wasn't checked.
+- `jq` or `python3` is needed for the check by Tredy and for the after-action report. Without either, those are skipped, a block on your computer isn't reported, and Claude Code says when an action wasn't checked.
 
 ## Already installed by hand?
 

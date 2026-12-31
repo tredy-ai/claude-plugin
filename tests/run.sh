@@ -71,6 +71,10 @@ requests() { # What the server got, once the hook's background requests are in.
 	cat "${server}/log"
 }
 
+order() { # The hook's requests to the server so far, in the order they came in, without those for the rules.
+	grep -o 'runtime/[a-z]*' "${server}/log" | tr '\n' ' '
+}
+
 count() { # text, pattern: the lines that have it
 	printf '%s\n' "$1" | grep -c "$2"
 }
@@ -130,7 +134,21 @@ check "a block here doesn't wait for Tredy" "$(pre "${url}" key-one Bash t1)" "$
 check "(it took less than 2 seconds)" "$(($(date +%s) - started))" '[01]'
 got=$(requests)
 check "Tredy is then sent one check" "$(count "${got}" '/runtime/check .*"tool_use_id":"t1"')" 1
-check "and one report" "$(count "${got}" '/ack ')" 1
+check "and no report before it has answered" "$(order)" 'runtime/check '
+sleep 2.5
+check "then one report, after the check" "$(order)" 'runtime/check runtime/ack '
+
+synced "${url}" key-one
+echo 500 >"${server}/check-status"
+pre "${url}" key-one Bash t1 >/dev/null
+requests >/dev/null
+check "an error is an answer too: the report follows" "$(order)" 'runtime/check runtime/ack '
+
+synced "${url}" key-one
+echo 4500 >"${server}/check-delay"
+check "a block stands when Tredy never answers the check" "$(pre "${url}" key-one Bash t1)" "${deny}"
+sleep 4.5
+check "and no report follows" "$(order)" 'runtime/check '
 
 for id in '' ',"tool_use_id":""' ',"tool_use_id":7'; do
 	synced "${url}" key-one
@@ -240,6 +258,25 @@ for body in 'throw new Error("made up")' 'for (;;);'; do
 	check "an evaluator that does: ${body}" "$(scripts="${work}/scripts" pre "${url}" key-one Bash t8)" '{}'
 	check "(it took less than 5 seconds)" "$(($(date +%s) - started))" '[0-4]'
 	check "and Tredy is asked" "$(count "$(requests)" /runtime/check)" 1
+done
+
+echo "# This computer is too slow to check new rules (the evaluator still hangs)"
+for hours in 23 25; do
+	synced "${url}" key-one
+	sed 's/"hash": "ab/"hash": "cd/' "${here}/bundle.json" >"${server}/bundle"
+	echo 200 >"${server}/bundle-status"
+	sed -n 's/.*"hash": "\(.*\)".*/\1/p' "${server}/bundle" >"${server}/bundle-etag"
+	aged "${hours}"
+	due
+	scripts="${work}/scripts" pre "${url}" key-one Read t1 >/dev/null
+	check "Tredy was asked for them (${hours} hours)" "$(count "$(requests)" /policy/bundle)" 1
+	if [ "${hours}" = 23 ]; then
+		check "the cached rules stay for a day, and the new ones aren't used" "$(cmp "${here}/bundle.json" "${file}" 2>&1)" ""
+		date +%s >"${file}.tried"
+		check "and still decide" "$(pre "${url}" key-one Bash t1)" "${deny}"
+	else
+		check "after a day the cached rules are dropped" "$(find "${data}" -name '*.json')" ""
+	fi
 done
 
 echo "# The key"

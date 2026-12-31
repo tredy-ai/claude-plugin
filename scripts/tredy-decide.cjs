@@ -4,8 +4,9 @@
 //
 //   node tredy-decide.cjs <bundle> < hook-input   Prints four lines: allow, hold or block; the bundle's hash;
 //                                                 the call's tool_use_id (may be empty); the JSON for Claude Code.
-//   node tredy-decide.cjs --check <file> <headers>  Prints "ok" when the file is a bundle this hook can use, and
-//                                                 the one the answer's headers name.
+//   node tredy-decide.cjs --check <file> <headers>  Prints "usable" when the file is a bundle this hook can use, and
+//                                                 the one the answer's headers name; "unusable" when it isn't.
+//                                                 Nothing means the check itself didn't finish.
 "use strict";
 
 const fs = require("node:fs");
@@ -65,14 +66,21 @@ function messageFor(decision, result, bundle) {
 		.join(" ");
 }
 
-function main() {
-	const [file, checked, headers] = process.argv.slice(2);
-	if (file === "--check") {
-		const bundle = readBundle(checked);
-		const named = /^etag:.*?([0-9a-f]{64})/im.exec(fs.readFileSync(headers, "utf8"))?.[1];
-		if (named && named !== bundle.hash) throw new Error("not the bundle the headers name");
+function isUsable(path, headersPath) {
+	try {
+		const bundle = readBundle(path);
 		evaluateHere("Bash", bundle);
-		process.stdout.write("ok\n");
+		const named = /^etag:.*?([0-9a-f]{64})/im.exec(fs.readFileSync(headersPath, "utf8"))?.[1];
+		return !named || named === bundle.hash;
+	} catch {
+		return false;
+	}
+}
+
+function main() {
+	const [file, ...checked] = process.argv.slice(2);
+	if (file === "--check") {
+		process.stdout.write(isUsable(...checked) ? "usable\n" : "unusable\n");
 		return;
 	}
 	const bundle = readBundle(file);

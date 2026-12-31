@@ -141,19 +141,24 @@ decided_by() {
 	esac
 }
 
-# Tells Tredy what the hook did with a decision. Detached and capped at 2s, so it never delays the decision.
-post_ack() {
-	(printf '%s' "$1" | tredy_curl -m 2 -o /dev/null \
+# Tells Tredy what the hook did with a decision, within 2s.
+send_ack() {
+	printf '%s' "$1" | tredy_curl -m 2 -o /dev/null \
 		-H "Content-Type: application/json" \
 		--data-binary @- \
-		"${base}/api/v1/claude-code/runtime/ack" >/dev/null 2>&1 &) >/dev/null 2>&1
+		"${base}/api/v1/claude-code/runtime/ack"
+}
+
+# The same, detached, so it never delays the decision.
+post_ack() {
+	(send_ack "$1" >/dev/null 2>&1 &) >/dev/null 2>&1
 }
 
 # Hands the local decision to Claude Code, reports a stop or a hold, and ends the hook. A held call is
-# remembered by its id, so tredy-posttool.sh can report that it ran. A block comes before Tredy was asked, so
-# Tredy is sent the usual check afterwards, in the background, to have the call on record. Its answer isn't read.
+# remembered by its id, so tredy-posttool.sh can report that it ran.
 apply_local_decision() {
 	outcome=""
+	report=""
 	case "${local_decision}" in
 		block) outcome="stopped" ;;
 		hold)
@@ -163,16 +168,20 @@ apply_local_decision() {
 	esac
 	printf '%s\n' "${local_output}"
 	if [ -n "${outcome}" ] && [ -n "${local_id}" ]; then
-		post_ack "{\"tool_use_id\":\"${local_id}\",\"outcome\":\"${outcome}\",\"bundle_hash\":\"${local_hash}\",\"hook_version\":\"${TREDY_HOOK_VERSION}\"}"
+		report="{\"tool_use_id\":\"${local_id}\",\"outcome\":\"${outcome}\",\"bundle_hash\":\"${local_hash}\",\"hook_version\":\"${TREDY_HOOK_VERSION}\"}"
 	fi
 	if [ "${local_decision}" = "block" ]; then
 		(record_blocked_call </dev/null >/dev/null 2>&1 &) >/dev/null 2>&1
+	elif [ -n "${report}" ]; then
+		post_ack "${report}"
 	fi
 	exit 0
 }
 
+# A block comes before Tredy was asked. So Tredy is sent the usual check afterwards, to have the call on record, and
+# what it answers changes nothing. The report follows once there is an answer, never before the check and never alone.
 record_blocked_call() {
-	build_check && post_check
+	build_check && post_check && [ -n "${report}" ] && send_ack "${report}"
 }
 
 # Sets local_decision, local_hash, local_id and local_output from the cached bundle; all empty when it can't.
@@ -206,19 +215,19 @@ decide_locally() {
 #   drop     the cached one may hold rules that are gone, so from now on only Tredy decides. That is a bundle this hook
 #            can't use (made for a newer hook, or damaged), or a Tredy that has no bundles.
 #   keep     Tredy can't be reached: the cached one stays, however old it is.
-# Any other answer (Tredy can't build the bundle now, or refuses the key) keeps it until a day after the last store or
-# confirm, which is the file's time, and then drops it. ponytail: one day, fixed.
+# Anything else (Tredy can't build the bundle now, or refuses the key, or this computer was too slow to check the new
+# one) keeps it until a day after the last store or confirm, which is the file's time, and then drops it.
+# ponytail: one day, fixed.
 bundle_fate() {
-	case "$1" in
-		200)
-			if [ "$(run_bounded 1 node "${script_dir}/tredy-decide.cjs" --check "$2" "$2.headers" 2>/dev/null)" = "ok" ]; then
-				printf 'store'
-			else
-				printf 'drop'
-			fi
-			;;
+	answer="$1"
+	if [ "${answer}" = "200" ]; then
+		answer=$(run_bounded 1 node "${script_dir}/tredy-decide.cjs" --check "$2" "$2.headers" 2>/dev/null)
+		answer="${answer:-not checked}"
+	fi
+	case "${answer}" in
+		usable) printf 'store' ;;
 		304) printf 'confirm' ;;
-		404) printf 'drop' ;;
+		unusable | 404) printf 'drop' ;;
 		"") printf 'keep' ;;
 		*) if [ -n "$(find "${bundle}" -mmin +1440 2>/dev/null)" ]; then printf 'drop'; else printf 'keep'; fi ;;
 	esac
