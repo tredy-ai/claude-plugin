@@ -6,7 +6,7 @@ Tredy checks every Claude Code action against your organization's rules, before 
 - **Blocked:** Claude Code stops the action and shows the rule and the reason.
 - **Held:** Claude Code asks before it runs, and Tredy records whether it ran.
 
-Tredy lists its decisions under Incidents, with who ran it and in which repo. A stop or a question that only your computer decided (see below) is reported to Tredy, but isn't listed there yet.
+Tredy lists its decisions under Incidents, with who ran it and in which repo. When only your computer stopped an action or asked about it (see below), and Tredy's own check would have let it through, Tredy gets a report but doesn't list it there yet.
 
 ## Install
 
@@ -28,14 +28,24 @@ Shell commands, file writes, file edits and file reads (`Bash`, `Write`, `Edit`,
 Each action is checked twice, and the stricter answer counts:
 
 1. **On your computer**, with a copy of your organization's rules. A block stops the action at once, without waiting for Tredy.
-2. **By Tredy**, when your computer didn't block it.
+2. **By Tredy**. After a block on your computer this happens in the background, so that Tredy has the action on record, and the answer changes nothing.
 
-The copy is fetched with your first action and kept in the plugin's data folder, readable only by you. After that the plugin asks for changes at most once a minute, in the background, so a changed rule can take up to a minute, and one more action, to apply.
+The copy is fetched with your first action and kept in the plugin's data folder, readable only by you. When you run an action and the last request is over a minute old, the plugin asks for changes in the background. So after a rule changes, it can take a minute, and then one more action, before your computer uses it. While Tredy can't be reached or can't answer, it takes longer:
+
+| Tredy's answer | What happens to the copy |
+| --- | --- |
+| No answer | It stays in use, however old it is. |
+| An error, such as Tredy not being able to put the rules together, or a refused key | It stays in use until a day after Tredy last confirmed it, and is then deleted. |
+| Rules this version of the plugin can't read, or no such service | It is deleted at once. Update the plugin if this lasts. |
+
+Without a copy, only Tredy checks.
 
 The check on your computer knows less than Tredy does:
 
 - **It can match** a rule for a tool (`Bash`, `Write`, `Edit`, `Read`), or for every action, that applies to coding agents or AI services and to your whole organization.
 - **It can't match yet** a rule that depends on what a command does, on which file is touched, on the kind of data, or on your department. Only Tredy checks those.
+- **It leaves to Tredy** a rule with an exception for a kind of data or for a department, because it can't tell whether the exception applies.
+- **It doesn't know about** extra conditions on a rule. It applies such a rule without them, as Tredy does today, so the rule can stop more than it says.
 - When one of your rules allows an action and another blocks it, the block counts.
 
 ## What it sends to Tredy
@@ -49,7 +59,7 @@ The check on your computer knows less than Tredy does:
 
 **After an action:** the tool name, its input without file contents, the working folder, the session id and the action's id. It never sends the tool's output.
 
-**When your computer decided:** the action's id, what happened (stopped, held, done or failed), which version of the rules was used, and the version of the hook. A block on your computer sends only this: not the command, and not the rule. An action it held and that then ran sends this in place of the after-action report.
+**When your computer decided:** the action's id, what happened (stopped, held, done or failed), which version of the rules was used, and the version of the hook. This is sent as well as the check above. An action your computer held and that then ran sends this in place of the after-action report.
 
 **To get the rules:** your API key, and which version of the rules it already has.
 
@@ -57,17 +67,15 @@ Your API key is kept in Claude Code's credential store, not in a settings file.
 
 ## If Tredy can't be reached
 
-Your computer keeps deciding with the last copy of the rules: a block still stops the action, a hold still asks you, and anything else goes ahead. There is no message for an action that goes ahead this way. What your computer decided meanwhile isn't sent later.
+Your computer keeps deciding with its copy of the rules: a block still stops the action, a hold still asks you, and anything else goes ahead. There is no message for an action that goes ahead this way. What your computer decided meanwhile isn't sent later.
 
 Without a copy of the rules, or without `node`, the action goes ahead without a check, and Claude Code says so. Tredy counts as unavailable when it doesn't answer within 3 seconds. If the key or the address is missing, nothing is checked.
-
-If Tredy refuses your key, the copy is used until a day after Tredy last confirmed it, and then no longer.
 
 ## Requirements
 
 `bash` and `curl`.
 
-- `node` (16 or newer) is needed for the check on your computer. Without it, only Tredy checks.
+- `node` (16 or newer) is needed for the check on your computer. Without it, or when the check takes longer than a second, only Tredy checks.
 - `jq` or `python3` is needed for the check by Tredy and for the after-action report. Without either, those are skipped, and Claude Code says an action wasn't checked.
 
 ## Already installed by hand?
