@@ -48,3 +48,13 @@ Your work is never stopped by Tredy being unavailable. If the key or the address
 ## Already installed by hand?
 
 If you set up Tredy with `~/.claude/tredy.env` and the hooks in `~/.claude/settings.json`, remove those hooks after installing the plugin, so each action isn't checked twice.
+
+## For maintainers
+
+`scripts/tredy-evaluate.cjs` is built from the Tredy server's rule evaluator, so that both decide alike. Don't edit it. To rebuild it, in a checkout of the server at the commit you want:
+
+```
+bun build src/services/policy/evaluate.ts --target=browser --format=cjs
+```
+
+Put the output under the file's header, and change the commit and the bun version there. Then read the file before you commit it: this repository is public, and it must hold the evaluator's logic and nothing else.
