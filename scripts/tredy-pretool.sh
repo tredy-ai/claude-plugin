@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Tredy Claude Code hook. Reads hook JSON on stdin, asks Tredy, prints Claude Code JSON.
+# Tredy Claude Code hook. Reads hook JSON on stdin, decides on this machine with a synced copy of the
+# organization's rules, asks Tredy, applies the stricter answer and prints Claude Code JSON.
 # Fail-open: missing config or a Tredy outage never blocks the tool.
 # TREDY_URL must be the API origin (local: http://localhost:3001), not the Vite app.
 set -u
 
 # Keep equal to CURRENT_CLAUDE_CODE_HOOK_VERSION (server/src/services/claude_code_runtime/hook_version.ts).
-TREDY_HOOK_VERSION="2026-12-27.1"
+TREDY_HOOK_VERSION="2026-12-31.1"
 
 # tredy.env fills in only what isn't set already: a managed rollout passes TREDY_URL and
 # TREDY_API_KEY on the hook's command line, and an old personal tredy.env must not override them.
@@ -46,7 +47,16 @@ base="${TREDY_URL%/}"
 
 # One line Claude Code shows the person, so a check that didn't happen is never silent.
 # Still exits 0 with no decision: Tredy being down never blocks the tool.
+# With a decision made here, that one stands instead. An allow made here is silent while Tredy can't be
+# reached, but not when Tredy can't be asked until someone changes something.
 not_checked() {
+	case "$1" in
+		key_refused | no_jq_or_python3) server="needs_fixing" ;;
+		*) server="no_answer" ;;
+	esac
+	if [ "$(decided_by "${server}")" = "local" ]; then
+		apply_local_decision
+	fi
 	printf '{"systemMessage":"Tredy: action not checked (%s)"}\n' "$1"
 	exit 0
 }
@@ -65,7 +75,7 @@ random_fingerprint() {
 
 # Reads the text on stdin. The key goes in with it, never on a command line, where other programs see it.
 sha256_hex() {
-	if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi 2>/dev/null | cut -c1-64
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi 2>/dev/null | cut -c1-64
 }
 
 # The fingerprint of the tool input fields that aren't sent; empty when there are none. If it can't be
@@ -88,6 +98,143 @@ unsent_fingerprint() {
 	if [ "${#digest}" -eq 64 ]; then printf '%s' "${digest}"; else random_fingerprint; fi
 }
 
+# --- Decide on this machine ------------------------------------------------------
+# Needs node, tredy-decide.cjs and tredy-evaluate.cjs beside this script, and a cached copy of the rules
+# (the "bundle"). When any of it is missing or fails, local_decision stays empty and the hook only asks Tredy.
+
+# Names who decides, "local" or "server", from local_decision (block, hold, allow or empty) and the server's answer:
+# deny, ask, allow, no_answer (not reached) or needs_fixing (can't be asked until someone changes something).
+# The stricter one wins. When both hold, it is the server's: its hold is the one Tredy lists and follows up.
+# ponytail: strictest of the two. The alternatives are "local only" (never asks, so Tredy lists nothing the hook
+# decided) and "server only" (as before the bundle: nothing is stopped while Tredy can't be reached).
+decided_by() {
+	case "${local_decision}:$1" in
+		block:* | hold:allow | hold:no_answer | hold:needs_fixing | allow:no_answer) printf 'local' ;;
+		*) printf 'server' ;;
+	esac
+}
+
+# Tells Tredy what the hook did with a decision. Detached and capped at 2s, so it never delays the decision.
+post_ack() {
+	(printf '%s' "$1" | curl -sS -m 2 -o /dev/null \
+		-H "Authorization: Bearer ${TREDY_API_KEY}" \
+		-H "Content-Type: application/json" \
+		--data-binary @- \
+		"${base}/api/v1/claude-code/runtime/ack" >/dev/null 2>&1 &) >/dev/null 2>&1
+}
+
+# Hands the local decision to Claude Code, reports a stop or a hold, and ends the hook. A held call is
+# remembered by its id, so tredy-posttool.sh can report that it ran.
+apply_local_decision() {
+	outcome=""
+	case "${local_decision}" in
+		block) outcome="stopped" ;;
+		hold)
+			outcome="held"
+			[ -z "${local_id}" ] || printf '%s\n' "${local_hash}" 2>/dev/null >"${cache_dir}/held-${local_id}"
+			;;
+	esac
+	printf '%s\n' "${local_output}"
+	if [ -n "${outcome}" ] && [ -n "${local_id}" ]; then
+		post_ack "{\"tool_use_id\":\"${local_id}\",\"outcome\":\"${outcome}\",\"bundle_hash\":\"${local_hash}\",\"hook_version\":\"${TREDY_HOOK_VERSION}\"}"
+	fi
+	exit 0
+}
+
+# Sets local_decision, local_hash, local_id and local_output from the cached bundle; all empty when it can't.
+decide_locally() {
+	local_decision=""
+	local_hash=""
+	local_id=""
+	local_output=""
+	[ -f "${bundle}" ] || return 0
+	decided=$(printf '%s' "${payload}" | node "${script_dir}/tredy-decide.cjs" "${bundle}" 2>/dev/null) || return 0
+	case "${decided}" in
+		"allow
+"* | "hold
+"* | "block
+"*) ;;
+		*) return 0 ;;
+	esac
+	{
+		IFS= read -r local_decision
+		IFS= read -r local_hash
+		IFS= read -r local_id
+		IFS= read -r local_output
+	} <<<"${decided}"
+}
+
+# Asks Tredy for the bundle, saying which one is here ($1: its hash, or empty) so an unchanged one isn't sent again.
+# Succeeds only when a new bundle was stored. Any other answer keeps the cached one.
+# ponytail: at most once a minute, fixed.
+refresh_bundle() {
+	now=$(date +%s)
+	last=""
+	[ ! -f "${bundle}.tried" ] || IFS= read -r last <"${bundle}.tried"
+	case "${last}" in
+		"" | *[!0-9]*) last=0 ;;
+	esac
+	if [ "${now}" -ge "${last}" ] && [ $((now - last)) -lt 60 ]; then
+		return 1
+	fi
+	printf '%s\n' "${now}" >"${bundle}.tried" || return 1
+	fetched=$(mktemp "${bundle}.new.XXXXXX") || return 1
+	if [ -n "$1" ]; then
+		set -- -H "If-None-Match: \"$1\""
+	else
+		set --
+	fi
+	fetch_status=$(curl -sS -m 3 -o "${fetched}" -w '%{http_code}' \
+		-H "Authorization: Bearer ${TREDY_API_KEY}" "$@" \
+		"${base}/api/v1/policy/bundle") || fetch_status=""
+	stored=1
+	case "${fetch_status}" in
+		200)
+			if node "${script_dir}/tredy-decide.cjs" --check "${fetched}" && mv -f "${fetched}" "${bundle}"; then
+				rm -f "${bundle}.refused"
+				stored=0
+			fi
+			;;
+		304)
+			touch "${bundle}"
+			rm -f "${bundle}.refused"
+			;;
+		401 | 403) : >"${bundle}.refused" ;;
+	esac
+	rm -f "${fetched}"
+	# Leftovers: a held call that was never run, and the bundle of another key, no longer in use.
+	find "${cache_dir}" -maxdepth 1 -type f ! -name "${bundle##*/}*" \
+		\( -name 'held-*' -mtime +1 -o -name 'bundle-*' -mtime +30 \) -exec rm -f {} +
+	return "${stored}"
+}
+
+# The bundle's file name is made from the API address and the key, so another key never reads this one's rules.
+# Files are for this user only.
+start_local_decision() {
+	command -v node >/dev/null 2>&1 || return 0
+	script_dir=$(cd "$(dirname "$0")" >/dev/null 2>&1 && pwd) || return 0
+	cache_dir="${CLAUDE_PLUGIN_DATA:-${HOME}/.claude/tredy}"
+	umask 077
+	[ -d "${cache_dir}" ] || mkdir -p "${cache_dir}" 2>/dev/null || return 0
+	cache_id=$(printf '%s\n%s' "${base}" "${TREDY_API_KEY}" | sha256_hex) || return 0
+	[ "${#cache_id}" -eq 64 ] || return 0
+	bundle="${cache_dir}/bundle-${cache_id}.json"
+
+	decide_locally
+	if [ -n "${local_decision}" ]; then
+		(refresh_bundle "${local_hash}" </dev/null >/dev/null 2>&1 &) >/dev/null 2>&1
+	elif refresh_bundle "" 2>/dev/null; then
+		decide_locally
+	fi
+}
+
+local_decision=""
+start_local_decision
+if [ "${local_decision}" = "block" ]; then
+	apply_local_decision
+fi
+
+# --- Ask Tredy -------------------------------------------------------------------
 # Without jq or python3 the payload can't be cut down reliably, and input that isn't a JSON object
 # can't be read; either way nothing is sent and the action goes through unchecked, saying so.
 if command -v jq >/dev/null 2>&1; then
@@ -234,19 +381,22 @@ esac
 # Only forward something that looks like the JSON object Claude Code expects.
 # A captive portal or proxy returning 200 HTML would otherwise break parsing.
 first_char=$(printf '%s' "${response}" | tr -d '[:space:]' | cut -c1)
-if [ "${first_char}" = "{" ]; then
-	printf '%s\n' "${response}"
-else
+if [ "${first_char}" != "{" ]; then
 	not_checked "bad_response"
 fi
+
+delivered=$(printf '%s' "${response}" | tr -d '\n' |
+	grep -Eo '"permissionDecision"[[:space:]]*:[[:space:]]*"(deny|ask)"' | head -n 1 |
+	grep -Eo '(deny|ask)"$' | tr -d '"' 2>/dev/null) || delivered=""
+if [ "$(decided_by "${delivered:-allow}")" = "local" ]; then
+	apply_local_decision
+fi
+printf '%s\n' "${response}"
 
 # --- Confirm the hand-off (ACK) ---------------------------------------------------
 # Tredy shows "Blocked" only for a stop it can prove: tell it this deny (or ask) was handed
 # to Claude Code, keyed by the call's tool_use_id. A deny with no PostToolUse after it is then
-# a confirmed stop. Detached and capped at 2s, so it never delays the decision above.
-delivered=$(printf '%s' "${response}" | tr -d '\n' |
-	grep -Eo '"permissionDecision"[[:space:]]*:[[:space:]]*"(deny|ask)"' | head -n 1 |
-	grep -Eo '(deny|ask)"$' | tr -d '"' 2>/dev/null) || delivered=""
+# a confirmed stop.
 if [ -n "${delivered}" ]; then
 	# The payload sent above is the cut one: small, with no written text, so read it whole.
 	# jq when available; sed otherwise.
@@ -259,12 +409,7 @@ if [ -n "${delivered}" ]; then
 			sed -n 's/.*"tool_use_id"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' 2>/dev/null) || tool_use_id=""
 	fi
 	if [ -n "${tool_use_id}" ]; then
-		ack="{\"tool_use_id\":\"$(json_escape "${tool_use_id}")\",\"permission_decision\":\"${delivered}\",\"hook_version\":\"$(json_escape "${TREDY_HOOK_VERSION}")\"}"
-		(printf '%s' "${ack}" | curl -sS -m 2 -o /dev/null \
-			-H "Authorization: Bearer ${TREDY_API_KEY}" \
-			-H "Content-Type: application/json" \
-			--data-binary @- \
-			"${base}/api/v1/claude-code/runtime/ack" >/dev/null 2>&1 &) >/dev/null 2>&1
+		post_ack "{\"tool_use_id\":\"$(json_escape "${tool_use_id}")\",\"permission_decision\":\"${delivered}\",\"hook_version\":\"$(json_escape "${TREDY_HOOK_VERSION}")\"}"
 	fi
 fi
 exit 0

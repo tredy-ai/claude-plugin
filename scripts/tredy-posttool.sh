@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Tredy Claude Code PostToolUse hook. Tells Tredy a tool call actually ran, so a held ("ask")
-# command shows whether the developer approved it. Never blocks and never prints a decision:
+# Tredy Claude Code PostToolUse and PostToolUseFailure hook. Tells Tredy a tool call actually ran, so a held
+# ("ask") command shows whether the developer approved it. Never blocks and never prints a decision:
 # the report is sent in the background and every failure exits 0 silently.
+# A call tredy-pretool.sh held by its own decision is reported as done or failed, with the hash of the rules
+# that held it, and nothing else about it is sent. For any other call:
 # Sends only {hook_event_name, session_id, tool_use_id, tool_name, tool_input, cwd} — never
 # tool_response (it can contain secrets or personal data). File bodies in tool_input are dropped.
 # TREDY_URL must be the API origin (local: http://localhost:3001), not the Vite app.
 set -u
 
-TREDY_HOOK_VERSION="2026-12-27.1"
+TREDY_HOOK_VERSION="2026-12-31.1"
 
 # tredy.env fills in only what isn't set already: a managed rollout passes TREDY_URL and
 # TREDY_API_KEY on the hook's command line, and an old personal tredy.env must not override them.
@@ -42,6 +44,41 @@ fi
 payload=$(cat 2>/dev/null) || exit 0
 [ -n "${payload}" ] || exit 0
 base="${TREDY_URL%/}"
+
+# Sends one JSON body, read on stdin, to $1. Detached, output discarded: Claude Code never waits on
+# Tredy after a tool has run.
+post_json() {
+	curl -sS -m 3 -o /dev/null \
+		-H "Authorization: Bearer ${TREDY_API_KEY}" \
+		-H "Content-Type: application/json" \
+		--data-binary @- \
+		"${base}$1"
+}
+
+# Whether the payload has this string field with this value. Quotes inside a JSON string are escaped, so
+# the text of a command or of a file never matches.
+payload_has() {
+	printf '%s' "${payload}" | grep -Eq "\"$1\"[[:space:]]*:[[:space:]]*\"$2\""
+}
+
+outcome="done"
+if payload_has hook_event_name PostToolUseFailure; then
+	outcome="failed"
+fi
+
+for held in "${CLAUDE_PLUGIN_DATA:-${HOME}/.claude/tredy}"/held-*; do
+	[ -f "${held}" ] || continue
+	tool_use_id="${held##*/held-}"
+	payload_has tool_use_id "${tool_use_id}" || continue
+	IFS= read -r bundle_hash <"${held}" || bundle_hash=""
+	rm -f "${held}"
+	report="{\"tool_use_id\":\"${tool_use_id}\",\"outcome\":\"${outcome}\",\"bundle_hash\":\"${bundle_hash}\",\"hook_version\":\"${TREDY_HOOK_VERSION}\"}"
+	(printf '%s' "${report}" | post_json /api/v1/claude-code/runtime/ack) </dev/null >/dev/null 2>&1 &
+	exit 0
+done
+
+# A failed call that Tredy decided is not reported, as before this hook listened to failures.
+[ "${outcome}" = "done" ] || exit 0
 
 # Keep only the whitelisted fields. Without jq or python3 the tool_response cannot be removed
 # reliably, so nothing is sent.
@@ -79,13 +116,6 @@ case "${report}" in
 	*) exit 0 ;;
 esac
 
-# Detached, output discarded: Claude Code never waits on Tredy after a tool has run.
-(
-	printf '%s' "${report}" | curl -sS -m 3 -o /dev/null \
-		-H "Authorization: Bearer ${TREDY_API_KEY}" \
-		-H "Content-Type: application/json" \
-		--data-binary @- \
-		"${base}/api/v1/claude-code/runtime/check"
-) </dev/null >/dev/null 2>&1 &
+(printf '%s' "${report}" | post_json /api/v1/claude-code/runtime/check) </dev/null >/dev/null 2>&1 &
 
 exit 0
