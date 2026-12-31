@@ -49,14 +49,17 @@ function readBundle(path) {
 
 /**
  * Whether an exception might let this call through, depending on the data or the department, which aren't known here.
- * As in the evaluator, one without a readable end date never applies.
+ * The evaluator says so: with the data and the department the exception names, does the rule no longer match?
  */
-function mightApply(exception, toolName, now) {
-	return (
-		(exception.dataCategory !== undefined || Boolean(exception.departmentId)) &&
-		Date.parse(exception.expiresAt) > now &&
-		(exception.action === undefined || exception.action === toolName)
-	);
+function mightApply(exception, rule, event, bundle, now) {
+	if (exception.dataCategory === undefined && !exception.departmentId) return false;
+	const named = {
+		...event,
+		dataCategories: exception.dataCategory === undefined ? [] : [exception.dataCategory],
+		actor: { ...event.actor, departmentId: exception.departmentId ?? null },
+	};
+	const rules = [{ ...rule, dataCategories: [], scope: { type: "org" }, exceptions: [exception] }];
+	return evaluate(named, { ...bundle, rules }, {}, now).matches.length === 0;
 }
 
 /**
@@ -66,9 +69,9 @@ function mightApply(exception, toolName, now) {
  *   would stop what the exception lets through;
  * - a rule for a kind of data: it would never match here.
  */
-function onlyTredyCanEvaluate(rule, toolName, now) {
+function onlyTredyCanEvaluate(rule, event, bundle, now) {
 	return (
-		rule.exceptions.some(each => mightApply(each, toolName, now)) ||
+		rule.exceptions.some(each => mightApply(each, rule, event, bundle, now)) ||
 		(rule.dataCategories.length > 0 && !rule.dataCategories.some(each => each.trim().toLowerCase() === "any"))
 	);
 }
@@ -81,14 +84,15 @@ const stops = result => result.decision === "approve" || result.decision === "bl
  */
 function evaluateHere(toolName, bundle) {
 	const now = Date.now();
-	const decide = rules => evaluate(eventFor(toolName), { ...bundle, rules }, {}, now);
-	const result = decide(bundle.rules.filter(rule => !onlyTredyCanEvaluate(rule, toolName, now)));
+	const event = eventFor(toolName);
+	const decide = rules => evaluate(event, { ...bundle, rules }, {}, now);
+	const result = decide(bundle.rules.filter(rule => !onlyTredyCanEvaluate(rule, event, bundle, now)));
 	const widest = decide(
 		bundle.rules.map(rule => ({
 			...rule,
 			dataCategories: [],
 			scope: { type: "org" },
-			exceptions: rule.exceptions.filter(each => !mightApply(each, toolName, now)),
+			exceptions: rule.exceptions.filter(each => !mightApply(each, rule, event, bundle, now)),
 		}))
 	);
 	return { ...result, partial: !stops(result) && stops(widest) };

@@ -1,0 +1,173 @@
+{
+	"schemaVersion": 3,
+	"organizationId": 7,
+	"catalogVersion": "1.4.0",
+	"compiledAt": "2026-11-21T12:00:00.000Z",
+	"rules": [
+		{
+			"id": 3,
+			"organizationId": 7,
+			"version": 1,
+			"name": "Example: reading is fine",
+			"kind": "action",
+			"mode": "enforce",
+			"previewUntil": null,
+			"channels": [
+				"claude_code"
+			],
+			"actions": [
+				"Read"
+			],
+			"destinations": [],
+			"dataCategories": [],
+			"instance": "any",
+			"decision": "allow",
+			"risk": "high",
+			"reason": null,
+			"suggestedAction": null,
+			"evidenceRequired": false,
+			"ownerUserId": null,
+			"approval": {
+				"byUserId": 1,
+				"at": "2026-11-01T00:00:00.000Z",
+				"version": 1
+			},
+			"critical": false,
+			"citation": null,
+			"quote": null,
+			"readingStatus": null,
+			"source": {
+				"kind": "admin",
+				"ref": null
+			},
+			"obligationId": null,
+			"obligationName": null,
+			"obligationSeverity": null,
+			"scope": {
+				"type": "org"
+			},
+			"exceptions": [],
+			"updatedAt": "2026-11-20T12:00:00.000Z"
+		},
+		{
+			"id": 2,
+			"organizationId": 7,
+			"version": 1,
+			"name": "Example: a person confirms file writes",
+			"kind": "action",
+			"mode": "enforce",
+			"previewUntil": null,
+			"channels": [
+				"claude_code"
+			],
+			"actions": [
+				"Write"
+			],
+			"destinations": [],
+			"dataCategories": [],
+			"instance": "any",
+			"decision": "approve",
+			"risk": "high",
+			"reason": null,
+			"suggestedAction": null,
+			"evidenceRequired": false,
+			"ownerUserId": null,
+			"approval": {
+				"byUserId": 1,
+				"at": "2026-11-01T00:00:00.000Z",
+				"version": 1
+			},
+			"critical": false,
+			"citation": null,
+			"quote": null,
+			"readingStatus": null,
+			"source": {
+				"kind": "admin",
+				"ref": null
+			},
+			"obligationId": null,
+			"obligationName": null,
+			"obligationSeverity": null,
+			"scope": {
+				"type": "org"
+			},
+			"exceptions": [],
+			"updatedAt": "2026-11-19T12:00:00.000Z"
+		},
+		{
+			"id": 1,
+			"organizationId": 7,
+			"version": 1,
+			"name": "Example: no shell commands",
+			"kind": "action",
+			"mode": "enforce",
+			"previewUntil": null,
+			"channels": [
+				"claude_code"
+			],
+			"actions": [
+				"Bash"
+			],
+			"destinations": [],
+			"dataCategories": [],
+			"instance": "any",
+			"decision": "block",
+			"risk": "high",
+			"reason": "Made-up reason",
+			"suggestedAction": null,
+			"evidenceRequired": false,
+			"ownerUserId": null,
+			"approval": {
+				"byUserId": 1,
+				"at": "2026-11-01T00:00:00.000Z",
+				"version": 1
+			},
+			"critical": false,
+			"citation": null,
+			"quote": null,
+			"readingStatus": null,
+			"source": {
+				"kind": "admin",
+				"ref": null
+			},
+			"obligationId": null,
+			"obligationName": null,
+			"obligationSeverity": null,
+			"scope": {
+				"type": "org"
+			},
+			"exceptions": [],
+			"updatedAt": "2026-11-18T12:00:00.000Z"
+		}
+	],
+	"sanctionedInstances": [
+		"tools.example.com"
+	],
+	"index": {
+		"claude_code": {
+			"=Read": {
+				"*": {
+					"*": [
+						0
+					]
+				}
+			},
+			"=Write": {
+				"*": {
+					"*": [
+						1
+					]
+				}
+			},
+			"=Bash": {
+				"*": {
+					"*": [
+						2
+					]
+				}
+			}
+		}
+	},
+	"version": 0,
+	"hash": "17507ef5837040552960dd4c6ca7be8c7c47b89c5803e2cd15bff7af476517e4"
+}

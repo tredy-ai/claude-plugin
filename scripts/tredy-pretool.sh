@@ -276,7 +276,8 @@ refresh_bundle() {
 # The bundle's file name is made from the API address and the key, so another key never reads this one's rules.
 # Files are for this user only.
 #
-# The longest an action waits, in seconds. Claude Code ends the hook after 10 (hooks.json), and the action goes ahead.
+# The longest an action waits, in seconds. The plugin's hooks.json ends the hook after 10, and the action goes ahead.
+# The settings.json and the rollout file that the web app serves set no limit, so there only these limits apply.
 #   with a cached bundle:  decide 3, git 0.3, Tredy 3                             = 6.3
 #   without one:           download 2, check it 1, decide 2, git 0.3, Tredy 3     = 8.3
 # The rest is for starting programs. So only an action without a cached bundle waits for a download. With one that

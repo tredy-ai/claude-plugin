@@ -107,6 +107,16 @@ check "is made as Tredy makes it" "$(rules '' | grep -o '"hash":"[^"]*"')" "\"ha
 check "doesn't depend on when a rule was saved" \
 	"$(rules 'bundle.rules[0].updatedAt = "x"; bundle.compiledAt = "x"' | grep -o '"hash":"[^"]*"')" "\"hash\":\"${hash}\""
 
+# This one was built by the server's own code, whole, and is never changed here.
+built="${here}/server-bundle.json"
+check "is the one Tredy gave the rules it built" \
+	"$(node -p 'require(process.argv[1]).bundleHash(require(process.argv[2]))' "${scripts}/tredy-decide.cjs" "${built}")" \
+	"$(node -p 'require(process.argv[1]).hash' "${built}")"
+synced "${closed}" key-one
+cp "${built}" "${file}"
+check "those rules stop a command" "$(pre "${closed}" key-one Bash t1)" "${deny}"
+check "and ask a person about a write" "$(pre "${closed}" key-one Write t1)" "${ask}"
+
 echo "# Tredy can't be reached, the rules were synced before"
 synced "${closed}" key-one
 check "a block rule stops the command" "$(pre "${closed}" key-one Bash t1)" "${deny}"
@@ -143,6 +153,9 @@ a rule for a kind of data|only(1, { dataCategories: ["personal"] })|${unchecked}
 an exception for a kind of data|only(1, { exceptions: [{ id: "a", dataCategory: "public", expiresAt: "${later}" }] })|${unchecked}
 an exception for a department|only(1, { exceptions: [{ id: "a", action: "Bash", departmentId: "7", expiresAt: "${later}" }] })|${unchecked}
 an exception for a kind of data and this tool|only(1, { exceptions: [{ id: "a", action: "Bash", dataCategory: "public", expiresAt: "${later}" }] })|${unchecked}
+an exception for a department and this kind of instance|only(1, { exceptions: [{ id: "a", instance: "unsanctioned", departmentId: "7", expiresAt: "${later}" }] })|${unchecked}
+the same, when the rules sanction this tool|bundle.sanctionedInstances = ["claude"]; only(1, { exceptions: [{ id: "a", instance: "sanctioned", departmentId: "7", expiresAt: "${later}" }] })|${unchecked}
+an exception for a kind of data and this host|only(1, { exceptions: [{ id: "a", host: "Claude", dataCategory: "public", expiresAt: "${later}" }] })|${unchecked}
 but not for a rule that stops nothing|only(1, { ${department}, decision: "allow" })|{}
 but not for a rule that only watches|only(1, { ${department}, mode: "watch" })|{}
 but not for a rule for another tool|only(1, { ${department}, actions: ["Edit"] })|{}
@@ -161,6 +174,10 @@ for a kind of data that has expired|dataCategory: "public", expiresAt: "2020-01-
 for a department that has expired|action: "Bash", departmentId: "7", expiresAt: "2020-01-01T00:00:00.000Z"
 for a kind of data and another tool|action: "Write", dataCategory: "public", expiresAt: "${later}"
 for a kind of data without an end date|dataCategory: "public"
+for a department and nothing else|departmentId: "7", expiresAt: "${later}"
+for a department and another host|departmentId: "7", host: "github.com", expiresAt: "${later}"
+for a kind of data and another host|dataCategory: "public", host: "github.com", expiresAt: "${later}"
+for a department and another kind of instance|departmentId: "7", instance: "sanctioned", expiresAt: "${later}"
 EOF
 
 synced "${closed}" key-one

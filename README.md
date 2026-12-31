@@ -46,7 +46,7 @@ The check on your computer knows less than Tredy does:
 
 - **It can match** a rule for a tool (`Bash`, `Write`, `Edit`, `Read`), or for every action, that applies to coding agents or AI services and to your whole organization.
 - **It can't match yet** a rule that depends on what a command does, on which file is touched, on the kind of data, or on your department. Only Tredy checks those.
-- **It leaves to Tredy** a rule with an exception for a kind of data or for a department, because it can't tell whether the exception applies. An exception that has expired, or is for another tool, doesn't count.
+- **It leaves to Tredy** a rule with an exception for a kind of data or for a department, because it can't tell whether the exception applies. An exception that can't apply, such as one that has expired or is for another tool, doesn't count.
 - **It doesn't know about** extra conditions on a rule. It applies such a rule without them, as Tredy does today, so the rule can stop more than it says.
 - When one of your rules allows an action and another blocks it, the block counts.
 
