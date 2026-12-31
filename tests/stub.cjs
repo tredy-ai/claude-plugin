@@ -1,6 +1,6 @@
 // A stand-in for Tredy on a free local port. Writes its port to <dir>/port, each request to <dir>/log, one line each,
 // and each Authorization header to <dir>/auth. Answers with what these files in <dir> hold; an empty or missing file
-// means the usual answer: bundle, bundle-status, bundle-etag, check, check-status, check-delay (in ms).
+// means the usual answer: bundle, bundle-status, bundle-etag, bundle-delay, check, check-status, check-delay (delays in ms).
 "use strict";
 const fs = require("node:fs");
 const http = require("node:http");
@@ -24,8 +24,10 @@ const server = http.createServer((request, response) => {
 			const bundle = read("bundle", usual);
 			const current = `"${read("bundle-etag", JSON.parse(usual).hash)}"`;
 			const status = Number(read("bundle-status", etag === current ? "304" : "200"));
-			response.writeHead(status, { ETag: current });
-			response.end(status === 200 ? bundle : "");
+			setTimeout(() => {
+				response.writeHead(status, { ETag: current });
+				response.end(status === 200 ? bundle : "");
+			}, Number(read("bundle-delay", "0")));
 		} else if (request.url.endsWith("/check")) {
 			setTimeout(() => {
 				response.writeHead(Number(read("check-status", "200")));

@@ -75,7 +75,7 @@ Without a copy of the rules, or without `node`, the action goes ahead without a 
 
 `bash` and `curl`.
 
-- `node` (16 or newer) is needed for the check on your computer. Without it, or when the check takes longer than a second, only Tredy checks.
+- `node` (16 or newer) is needed for the check on your computer. Without it, or when the check takes longer than 3 seconds, only Tredy checks. The first action, which also fetches the rules, has less time.
 - `jq` or `python3` is needed for the check by Tredy and for the after-action report. Without either, those are skipped, a block on your computer isn't reported, and Claude Code says when an action wasn't checked.
 
 ## Already installed by hand?

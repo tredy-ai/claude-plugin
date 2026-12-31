@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tredy Claude Code hook. Reads hook JSON on stdin, decides on this machine with a synced copy of the
 # organization's rules, asks Tredy, applies the stricter answer and prints Claude Code JSON.
-# Fail-open: missing config or a Tredy outage never blocks the tool.
+# Fail-open: missing config never blocks the tool, and a Tredy outage only does when the synced copy blocks it.
 # TREDY_URL must be the API origin (local: http://localhost:3001), not the Vite app.
 set -u
 
@@ -46,7 +46,7 @@ fi
 base="${TREDY_URL%/}"
 
 # One line Claude Code shows the person, so a check that didn't happen is never silent.
-# Still exits 0 with no decision: Tredy being down never blocks the tool.
+# Tredy being down blocks nothing by itself: this exits 0 with no decision.
 # With a decision made here, that one stands instead. An allow made here is silent while Tredy can't be
 # reached, but not when Tredy can't be asked until someone changes something.
 not_checked() {
@@ -79,9 +79,11 @@ json_escape() {
 run_bounded() {
 	limit="$1"
 	shift
+	set -m # In a process group of its own, so that the limit also ends what the command started.
 	"$@" <&0 &
 	cmd_pid=$!
-	(sleep "${limit}" && kill "${cmd_pid}") >/dev/null 2>&1 &
+	set +m
+	(sleep "${limit}" && kill -- "-${cmd_pid}") >/dev/null 2>&1 &
 	watch_pid=$!
 	wait "${cmd_pid}" 2>/dev/null
 	kill "${watch_pid}" >/dev/null 2>&1
@@ -184,15 +186,15 @@ record_blocked_call() {
 	build_check && post_check && [ -n "${report}" ] && send_ack "${report}"
 }
 
-# Sets local_decision, local_hash, local_id and local_output from the cached bundle; all empty when it can't.
-# Node gets one second: a call it can't decide by then is left to Tredy.
+# Sets local_decision, local_hash, local_id and local_output from the cached bundle, within $1 seconds; all empty when
+# it can't.
 decide_locally() {
 	local_decision=""
 	local_hash=""
 	local_id=""
 	local_output=""
 	[ -f "${bundle}" ] || return 0
-	decided=$(printf '%s' "${payload}" | run_bounded 1 node "${script_dir}/tredy-decide.cjs" "${bundle}" 2>/dev/null) || return 0
+	decided=$(printf '%s' "${payload}" | run_bounded "$1" node "${script_dir}/tredy-decide.cjs" "${bundle}" 2>/dev/null) || return 0
 	case "${decided}" in
 		"allow
 "* | "hold
@@ -271,6 +273,12 @@ refresh_bundle() {
 
 # The bundle's file name is made from the API address and the key, so another key never reads this one's rules.
 # Files are for this user only.
+#
+# The longest an action waits, in seconds. Claude Code ends the hook after 10 (hooks.json), and the action goes ahead.
+#   with a cached bundle:  decide 3, git 0.3, Tredy 3                             = 6.3
+#   without one:           download 2, check it 1, decide 2, git 0.3, Tredy 3     = 8.3
+# The rest is for starting programs. So only an action without a cached bundle waits for a download. With one that
+# can't be used, or not in time, Tredy decides this action and a new bundle is fetched in the background.
 start_local_decision() {
 	command -v node >/dev/null 2>&1 || return 0
 	script_dir=$(cd "$(dirname "$0")" >/dev/null 2>&1 && pwd) || return 0
@@ -281,11 +289,11 @@ start_local_decision() {
 	[ "${#cache_id}" -eq 64 ] || return 0
 	bundle="${cache_dir}/bundle-${cache_id}.json"
 
-	decide_locally
-	if [ -n "${local_decision}" ]; then
+	if [ -f "${bundle}" ]; then
+		decide_locally 3
 		(refresh_bundle 10 "${local_hash}" </dev/null >/dev/null 2>&1 &) >/dev/null 2>&1
 	elif refresh_bundle 2 "" 2>/dev/null; then
-		decide_locally
+		decide_locally 2
 	fi
 }
 

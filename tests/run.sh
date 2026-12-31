@@ -40,7 +40,7 @@ fresh() { # url, key: a new, empty cache, and a server with its usual answers, o
 	data="${work}/data-${cases}"
 	mkdir "${data}" || exit 1
 	file="${data}/bundle-$(printf '%s\n%s' "$1" "$2" | sha256).json"
-	for name in log auth bundle bundle-status bundle-etag check check-status check-delay; do : >"${server}/${name}"; done
+	for name in log auth bundle bundle-status bundle-etag bundle-delay check check-status check-delay; do : >"${server}/${name}"; done
 }
 
 synced() { # url, key: as after a sync a moment ago, so no refresh is due.
@@ -65,6 +65,13 @@ hook() { # script, url, key, path, hook event, tool, tool_use_id
 }
 pre() { hook tredy-pretool.sh "$1" "$2" "${PATH}" PreToolUse "$3" "$4"; } # url, key, tool, tool_use_id
 post() { hook tredy-posttool.sh "$1" "$2" "${PATH}" "$3" "$4" "$5"; }     # url, key, event, tool, tool_use_id
+
+slow_node() { # seconds: puts a node first on the PATH that waits that long before it starts
+	mkdir -p "${work}/slow"
+	printf '#!/bin/bash\nsleep %s\nexec "%s" "$@"\n' "$1" "$(command -v node)" >"${work}/slow/node"
+	chmod +x "${work}/slow/node"
+}
+slow_pre() { hook tredy-pretool.sh "$1" "$2" "${work}/slow:${PATH}" PreToolUse "$3" "$4"; } # as pre, with that node
 
 requests() { # What the server got, once the hook's background requests are in.
 	sleep 0.7
@@ -102,6 +109,14 @@ for tool in bash cat curl sed tr cut head tail grep jq python3 date id hostname 
 done
 check "without node, the hook does what it did before" \
 	"$(hook tredy-pretool.sh "${closed}" key-one "${work}/bin" PreToolUse Bash t1)" "${unchecked}"
+
+slow_node 1.2
+check "a node that takes over a second to start still stops the command" "$(slow_pre "${closed}" key-one Bash t1)" "${deny}"
+slow_node 8
+started=$(date +%s)
+check "with a node that takes longer than the limit, nothing is decided here, and that is said" \
+	"$(slow_pre "${closed}" key-one Bash t1)" "${unchecked}"
+check "(it took less than 5 seconds)" "$(($(date +%s) - started))" '[0-4]'
 
 aged 10000
 due
@@ -269,6 +284,7 @@ for hours in 23 25; do
 	aged "${hours}"
 	due
 	scripts="${work}/scripts" pre "${url}" key-one Read t1 >/dev/null
+	sleep 1 # The new rules are checked in the background, for up to a second.
 	check "Tredy was asked for them (${hours} hours)" "$(count "$(requests)" /policy/bundle)" 1
 	if [ "${hours}" = 23 ]; then
 		check "the cached rules stay for a day, and the new ones aren't used" "$(cmp "${here}/bundle.json" "${file}" 2>&1)" ""
@@ -277,6 +293,24 @@ for hours in 23 25; do
 	else
 		check "after a day the cached rules are dropped" "$(find "${data}" -name '*.json')" ""
 	fi
+done
+
+echo "# The longest an action waits (Claude Code ends the hook after 10 seconds)"
+echo 'exports.evaluate = () => { if (process.argv[2] !== "--check") for (;;); return { decision: "allow" }; };' \
+	>"${work}/scripts/tredy-evaluate.cjs"
+for cached in no yes; do
+	fresh "${url}" key-one
+	[ "${cached}" = no ] || cp "${here}/bundle.json" "${file}"
+	echo 1800 >"${server}/bundle-delay"
+	echo 4500 >"${server}/check-delay"
+	started=$(date +%s)
+	check "every step runs out of time (cached rules: ${cached}), and that is said" \
+		"$(scripts="${work}/scripts" pre "${url}" key-one Bash t1)" "${unchecked}"
+	took=$(($(date +%s) - started))
+	check "(${took} seconds, less than 10)" "${took}" '[0-9]'
+	sleep 2
+	check "Tredy was asked once for the rules, and once for the action" \
+		"$(count "$(requests)" /policy/bundle) $(count "$(requests)" /runtime/check)" '1 1'
 done
 
 echo "# The key"
