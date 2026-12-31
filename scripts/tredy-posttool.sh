@@ -45,11 +45,18 @@ payload=$(cat 2>/dev/null) || exit 0
 [ -n "${payload}" ] || exit 0
 base="${TREDY_URL%/}"
 
+# curl with the API key as a header. The key is handed over in a file descriptor, never on the command line,
+# where other programs see it. -K does that on every curl, and "-H @file" only from 7.55 on.
+tredy_curl() {
+	key="${TREDY_API_KEY//[$'\r\n']/}"
+	key="${key//\\/\\\\}"
+	curl -sS -K <(printf 'header = "Authorization: Bearer %s"\n' "${key//\"/\\\"}") "$@"
+}
+
 # Sends one JSON body, read on stdin, to $1. Detached, output discarded: Claude Code never waits on
 # Tredy after a tool has run.
 post_json() {
-	curl -sS -m 3 -o /dev/null \
-		-H "Authorization: Bearer ${TREDY_API_KEY}" \
+	tredy_curl -m 3 -o /dev/null \
 		-H "Content-Type: application/json" \
 		--data-binary @- \
 		"${base}$1"

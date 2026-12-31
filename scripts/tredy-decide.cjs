@@ -4,20 +4,37 @@
 //
 //   node tredy-decide.cjs <bundle> < hook-input   Prints four lines: allow, hold or block; the bundle's hash;
 //                                                 the call's tool_use_id (may be empty); the JSON for Claude Code.
-//   node tredy-decide.cjs --check <file>          Exits 0 when the file is a bundle this hook can use.
+//   node tredy-decide.cjs --check <file> <headers>  Prints "ok" when the file is a bundle this hook can use, and
+//                                                 the one the answer's headers name.
 "use strict";
 
 const fs = require("node:fs");
 const { evaluate } = require("./tredy-evaluate.cjs");
-
-// ponytail: fixed at one day. How long a refused key may keep using its last bundle.
-const REFUSED_KEY_GRACE_MS = 24 * 60 * 60 * 1000;
 
 /** Throws for anything that isn't a bundle with a hash. The evaluator checks the version and the rules. */
 function readBundle(path) {
 	const bundle = JSON.parse(fs.readFileSync(path, "utf8"));
 	if (!/^[0-9a-f]{64}$/.test(bundle.hash)) throw new Error("not a bundle");
 	return bundle;
+}
+
+/**
+ * Whether this computer can't evaluate a rule the way it is meant, because the rule needs something eventFor() doesn't
+ * know. Such a rule is left out here, and only Tredy decides it. All of them:
+ * - an exception for a kind of data, or for a department: it would never apply here, so the rule would stop what the
+ *   exception lets through;
+ * - a rule for a kind of data: it would never match here.
+ */
+function onlyTredyCanEvaluate(rule) {
+	return (
+		rule.exceptions.some(each => each.dataCategory !== undefined || each.departmentId) ||
+		(rule.dataCategories.length > 0 && !rule.dataCategories.some(each => each.trim().toLowerCase() === "any"))
+	);
+}
+
+function evaluateHere(toolName, bundle) {
+	const rules = bundle.rules.filter(rule => !onlyTredyCanEvaluate(rule));
+	return evaluate(eventFor(toolName), { ...bundle, rules }, {}, Date.now());
 }
 
 /**
@@ -41,26 +58,30 @@ function eventFor(toolName) {
 function messageFor(decision, result, bundle) {
 	const rule = bundle.rules.find(each => each.id === result.decidingRuleId);
 	const what = decision === "block" ? "Tredy blocked this action." : "Tredy asks you to confirm this action.";
-	const why = typeof result.explain === "string" && result.explain ? ` ${result.explain}` : "";
-	return `${what} Rule: ${rule?.name || result.decidingRuleId}.${why}`;
+	const parts = [what, `Rule: ${rule?.name || result.decidingRuleId}`, rule?.reason, result.explain];
+	return parts
+		.filter(part => typeof part === "string" && part.trim())
+		.map(part => part.trim().replace(/([^.!?])$/, "$1."))
+		.join(" ");
 }
 
 function main() {
-	const [mode, file] = process.argv.slice(2);
-	if (mode === "--check") {
-		evaluate(eventFor("Bash"), readBundle(file), {}, Date.now());
+	const [file, checked, headers] = process.argv.slice(2);
+	if (file === "--check") {
+		const bundle = readBundle(checked);
+		const named = /^etag:.*?([0-9a-f]{64})/im.exec(fs.readFileSync(headers, "utf8"))?.[1];
+		if (named && named !== bundle.hash) throw new Error("not the bundle the headers name");
+		evaluateHere("Bash", bundle);
+		process.stdout.write("ok\n");
 		return;
 	}
-	// The bundle's file time is when Tredy last confirmed it; <bundle>.refused is there while Tredy refuses the key.
-	if (fs.existsSync(`${mode}.refused`) && Date.now() - fs.statSync(mode).mtimeMs > REFUSED_KEY_GRACE_MS)
-		throw new Error("the key was refused and the bundle is old");
-	const bundle = readBundle(mode);
+	const bundle = readBundle(file);
 	const input = JSON.parse(fs.readFileSync(0, "utf8"));
 	const hookEventName = input.hook_event_name ?? "PreToolUse";
 	const toolName = typeof input.tool_name === "string" ? input.tool_name.trim() : "";
 	if (hookEventName !== "PreToolUse" || !toolName) throw new Error("not a tool call to decide");
 
-	const result = evaluate(eventFor(toolName), bundle, {}, Date.now());
+	const result = evaluateHere(toolName, bundle);
 	const decision = { allow: "allow", monitor: "allow", approve: "hold", block: "block" }[result.decision];
 	if (!decision) throw new Error("unknown decision");
 	const reason = decision === "allow" ? "" : messageFor(decision, result, bundle);
@@ -74,7 +95,8 @@ function main() {
 				systemMessage: reason,
 			}
 		: {};
-	const toolUseId = /^[A-Za-z0-9_-]{1,128}$/.test(input.tool_use_id) ? input.tool_use_id : "";
+	const id = input.tool_use_id;
+	const toolUseId = typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : "";
 	process.stdout.write(`${decision}\n${bundle.hash}\n${toolUseId}\n${JSON.stringify(output)}\n`);
 }
 

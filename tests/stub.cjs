@@ -1,6 +1,6 @@
-// A stand-in for Tredy on a free local port. Writes its port to <dir>/port and each request to <dir>/log, one line
-// each. Answers with what <dir>/bundle-status, <dir>/check-status and <dir>/check hold; an empty or missing file
-// means the usual answer.
+// A stand-in for Tredy on a free local port. Writes its port to <dir>/port, each request to <dir>/log, one line each,
+// and each Authorization header to <dir>/auth. Answers with what these files in <dir> hold; an empty or missing file
+// means the usual answer: bundle, bundle-status, bundle-etag, check, check-status, check-delay (in ms).
 "use strict";
 const fs = require("node:fs");
 const http = require("node:http");
@@ -18,15 +18,19 @@ const server = http.createServer((request, response) => {
 	request.on("end", () => {
 		const etag = request.headers["if-none-match"] ?? "";
 		fs.appendFileSync(path.join(dir, "log"), `${request.method} ${request.url} ${etag} ${body}\n`);
+		fs.appendFileSync(path.join(dir, "auth"), `${request.headers.authorization}\n`);
 		if (request.url === "/api/v1/policy/bundle") {
-			const bundle = fs.readFileSync(path.join(__dirname, "bundle.json"), "utf8");
-			const current = `"${JSON.parse(bundle).hash}"`;
+			const usual = fs.readFileSync(path.join(__dirname, "bundle.json"), "utf8");
+			const bundle = read("bundle", usual);
+			const current = `"${read("bundle-etag", JSON.parse(usual).hash)}"`;
 			const status = Number(read("bundle-status", etag === current ? "304" : "200"));
 			response.writeHead(status, { ETag: current });
 			response.end(status === 200 ? bundle : "");
 		} else if (request.url.endsWith("/check")) {
-			response.writeHead(Number(read("check-status", "200")));
-			response.end(read("check", "{}"));
+			setTimeout(() => {
+				response.writeHead(Number(read("check-status", "200")));
+				response.end(read("check", "{}"));
+			}, Number(read("check-delay", "0")));
 		} else response.end('{"success":true}');
 	});
 });

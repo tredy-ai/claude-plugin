@@ -61,6 +61,33 @@ not_checked() {
 	exit 0
 }
 
+# curl with the API key as a header. The key is handed over in a file descriptor, never on the command line,
+# where other programs see it. -K does that on every curl, and "-H @file" only from 7.55 on.
+tredy_curl() {
+	key="${TREDY_API_KEY//[$'\r\n']/}"
+	key="${key//\\/\\\\}"
+	curl -sS -K <(printf 'header = "Authorization: Bearer %s"\n' "${key//\"/\\\"}") "$@"
+}
+
+# JSON string body: escape backslash and quote, drop control characters.
+json_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'
+}
+
+# Run a command, killing it after $1 seconds. It reads this function's stdin. The watchdog's output goes to
+# /dev/null so a command substitution around this never waits for the sleep.
+run_bounded() {
+	limit="$1"
+	shift
+	"$@" <&0 &
+	cmd_pid=$!
+	(sleep "${limit}" && kill "${cmd_pid}") >/dev/null 2>&1 &
+	watch_pid=$!
+	wait "${cmd_pid}" 2>/dev/null
+	kill "${watch_pid}" >/dev/null 2>&1
+	return 0
+}
+
 # --- Only what the check reads (TRE-5514) --------------------------------------
 # Sent: the ids, the tool, the folder, a prompt, and from the tool input the command or file path.
 # Never sent: the text being written, old_string, other tool input fields, or anything else. Only one
@@ -116,15 +143,15 @@ decided_by() {
 
 # Tells Tredy what the hook did with a decision. Detached and capped at 2s, so it never delays the decision.
 post_ack() {
-	(printf '%s' "$1" | curl -sS -m 2 -o /dev/null \
-		-H "Authorization: Bearer ${TREDY_API_KEY}" \
+	(printf '%s' "$1" | tredy_curl -m 2 -o /dev/null \
 		-H "Content-Type: application/json" \
 		--data-binary @- \
 		"${base}/api/v1/claude-code/runtime/ack" >/dev/null 2>&1 &) >/dev/null 2>&1
 }
 
 # Hands the local decision to Claude Code, reports a stop or a hold, and ends the hook. A held call is
-# remembered by its id, so tredy-posttool.sh can report that it ran.
+# remembered by its id, so tredy-posttool.sh can report that it ran. A block comes before Tredy was asked, so
+# Tredy is sent the usual check afterwards, in the background, to have the call on record. Its answer isn't read.
 apply_local_decision() {
 	outcome=""
 	case "${local_decision}" in
@@ -138,17 +165,25 @@ apply_local_decision() {
 	if [ -n "${outcome}" ] && [ -n "${local_id}" ]; then
 		post_ack "{\"tool_use_id\":\"${local_id}\",\"outcome\":\"${outcome}\",\"bundle_hash\":\"${local_hash}\",\"hook_version\":\"${TREDY_HOOK_VERSION}\"}"
 	fi
+	if [ "${local_decision}" = "block" ]; then
+		(record_blocked_call </dev/null >/dev/null 2>&1 &) >/dev/null 2>&1
+	fi
 	exit 0
 }
 
+record_blocked_call() {
+	build_check && post_check
+}
+
 # Sets local_decision, local_hash, local_id and local_output from the cached bundle; all empty when it can't.
+# Node gets one second: a call it can't decide by then is left to Tredy.
 decide_locally() {
 	local_decision=""
 	local_hash=""
 	local_id=""
 	local_output=""
 	[ -f "${bundle}" ] || return 0
-	decided=$(printf '%s' "${payload}" | node "${script_dir}/tredy-decide.cjs" "${bundle}" 2>/dev/null) || return 0
+	decided=$(printf '%s' "${payload}" | run_bounded 1 node "${script_dir}/tredy-decide.cjs" "${bundle}" 2>/dev/null) || return 0
 	case "${decided}" in
 		"allow
 "* | "hold
@@ -164,8 +199,33 @@ decide_locally() {
 	} <<<"${decided}"
 }
 
-# Asks Tredy for the bundle, saying which one is here ($1: its hash, or empty) so an unchanged one isn't sent again.
-# Succeeds only when a new bundle was stored. Any other answer keeps the cached one.
+# What one answer to the request for the bundle does with the cached one. $1 is the HTTP status, empty when there was
+# no complete answer; $2 is the body received. Prints:
+#   store    a bundle this hook can use: it replaces the cached one.
+#   confirm  the cached one is current.
+#   drop     the cached one may hold rules that are gone, so from now on only Tredy decides. That is a bundle this hook
+#            can't use (made for a newer hook, or damaged), or a Tredy that has no bundles.
+#   keep     Tredy can't be reached: the cached one stays, however old it is.
+# Any other answer (Tredy can't build the bundle now, or refuses the key) keeps it until a day after the last store or
+# confirm, which is the file's time, and then drops it. ponytail: one day, fixed.
+bundle_fate() {
+	case "$1" in
+		200)
+			if [ "$(run_bounded 1 node "${script_dir}/tredy-decide.cjs" --check "$2" "$2.headers" 2>/dev/null)" = "ok" ]; then
+				printf 'store'
+			else
+				printf 'drop'
+			fi
+			;;
+		304) printf 'confirm' ;;
+		404) printf 'drop' ;;
+		"") printf 'keep' ;;
+		*) if [ -n "$(find "${bundle}" -mmin +1440 2>/dev/null)" ]; then printf 'drop'; else printf 'keep'; fi ;;
+	esac
+}
+
+# Asks Tredy for the bundle, within $1 seconds, saying which one is here ($2: its hash, or empty) so an unchanged one
+# isn't sent again. Succeeds only when a new bundle was stored.
 # ponytail: at most once a minute, fixed.
 refresh_bundle() {
 	now=$(date +%s)
@@ -179,32 +239,24 @@ refresh_bundle() {
 	fi
 	printf '%s\n' "${now}" >"${bundle}.tried" || return 1
 	fetched=$(mktemp "${bundle}.new.XXXXXX") || return 1
-	if [ -n "$1" ]; then
-		set -- -H "If-None-Match: \"$1\""
+	limit="$1"
+	if [ -n "$2" ]; then
+		set -- -H "If-None-Match: \"$2\""
 	else
 		set --
 	fi
-	fetch_status=$(curl -sS -m 3 -o "${fetched}" -w '%{http_code}' \
-		-H "Authorization: Bearer ${TREDY_API_KEY}" "$@" \
+	fetch_status=$(tredy_curl -m "${limit}" -o "${fetched}" -D "${fetched}.headers" -w '%{http_code}' "$@" \
 		"${base}/api/v1/policy/bundle") || fetch_status=""
 	stored=1
-	case "${fetch_status}" in
-		200)
-			if node "${script_dir}/tredy-decide.cjs" --check "${fetched}" && mv -f "${fetched}" "${bundle}"; then
-				rm -f "${bundle}.refused"
-				stored=0
-			fi
-			;;
-		304)
-			touch "${bundle}"
-			rm -f "${bundle}.refused"
-			;;
-		401 | 403) : >"${bundle}.refused" ;;
+	case "$(bundle_fate "${fetch_status}" "${fetched}")" in
+		store) mv -f "${fetched}" "${bundle}" && stored=0 ;;
+		confirm) touch -c "${bundle}" ;;
+		drop) rm -f "${bundle}" ;;
 	esac
-	rm -f "${fetched}"
-	# Leftovers: a held call that was never run, and the bundle of another key, no longer in use.
-	find "${cache_dir}" -maxdepth 1 -type f ! -name "${bundle##*/}*" \
-		\( -name 'held-*' -mtime +1 -o -name 'bundle-*' -mtime +30 \) -exec rm -f {} +
+	rm -f "${fetched}" "${fetched}.headers"
+	# Leftovers: a download that was cut off, a held call that was never run, and the bundle of another key.
+	find "${cache_dir}" -maxdepth 1 -type f \( -name 'bundle-*.new.*' -mmin +10 -o -name 'held-*' -mtime +1 \
+		-o -name 'bundle-*' ! -name "${bundle##*/}*" -mtime +30 \) -exec rm -f {} +
 	return "${stored}"
 }
 
@@ -222,34 +274,30 @@ start_local_decision() {
 
 	decide_locally
 	if [ -n "${local_decision}" ]; then
-		(refresh_bundle "${local_hash}" </dev/null >/dev/null 2>&1 &) >/dev/null 2>&1
-	elif refresh_bundle "" 2>/dev/null; then
+		(refresh_bundle 10 "${local_hash}" </dev/null >/dev/null 2>&1 &) >/dev/null 2>&1
+	elif refresh_bundle 2 "" 2>/dev/null; then
 		decide_locally
 	fi
 }
 
-local_decision=""
-start_local_decision
-if [ "${local_decision}" = "block" ]; then
-	apply_local_decision
-fi
-
 # --- Ask Tredy -------------------------------------------------------------------
 # Without jq or python3 the payload can't be cut down reliably, and input that isn't a JSON object
 # can't be read; either way nothing is sent and the action goes through unchecked, saying so.
-if command -v jq >/dev/null 2>&1; then
-	fingerprint=$(unsent_fingerprint "${payload}")
-	payload=$(printf '%s' "${payload}" | jq -c --arg fingerprint "${fingerprint}" '
-		def keep: with_entries(select(.value != null));
-		if type != "object" then error("not an object") else . end
-		| . as $in
-		| ($in.tool_input | if type == "object" then . else {} end) as $ti
-		| ({hook_event_name, tool_name, tool_use_id, session_id, cwd, prompt} | keep)
-		+ {tool_input: (({command: $ti.command, file_path: $ti.file_path, notebook_path: $ti.notebook_path, path: $ti.path} | keep)
-			+ (if $fingerprint == "" then {} else {unsent_fingerprint: $fingerprint} end))}' 2>/dev/null) || payload=""
-elif command -v python3 >/dev/null 2>&1; then
-	# The plugin's own key isn't in the environment, so it is handed over here.
-	payload=$(printf '%s' "${payload}" | TREDY_API_KEY="${TREDY_API_KEY}" python3 -c '
+# Turns payload into the body of the check. When it can't, fails with check_problem saying why.
+build_check() {
+	if command -v jq >/dev/null 2>&1; then
+		fingerprint=$(unsent_fingerprint "${payload}")
+		payload=$(printf '%s' "${payload}" | jq -c --arg fingerprint "${fingerprint}" '
+			def keep: with_entries(select(.value != null));
+			if type != "object" then error("not an object") else . end
+			| . as $in
+			| ($in.tool_input | if type == "object" then . else {} end) as $ti
+			| ({hook_event_name, tool_name, tool_use_id, session_id, cwd, prompt} | keep)
+			+ {tool_input: (({command: $ti.command, file_path: $ti.file_path, notebook_path: $ti.notebook_path, path: $ti.path} | keep)
+				+ (if $fingerprint == "" then {} else {unsent_fingerprint: $fingerprint} end))}' 2>/dev/null) || payload=""
+	elif command -v python3 >/dev/null 2>&1; then
+		# The plugin's own key isn't in the environment, so it is handed over here.
+		payload=$(printf '%s' "${payload}" | TREDY_API_KEY="${TREDY_API_KEY}" python3 -c '
 import hashlib, json, os, sys
 body = json.load(sys.stdin)
 if not isinstance(body, dict):
@@ -270,34 +318,25 @@ if unsent:
     kept["tool_input"]["unsent_fingerprint"] = fingerprint
 print(json.dumps(kept, separators=(",", ":"), ensure_ascii=False))
 ' 2>/dev/null) || payload=""
-else
-	not_checked "no_jq_or_python3"
-fi
-if [ -z "${payload}" ]; then
-	not_checked "unreadable_input"
-fi
+	else
+		check_problem="no_jq_or_python3"
+		return 1
+	fi
+	if [ -z "${payload}" ]; then
+		check_problem="unreadable_input"
+		return 1
+	fi
+
+	enriched=$(enrich_payload 2>/dev/null) || enriched=""
+	case "${enriched}" in
+		"{\"tredy_context\":"*) payload="${enriched}" ;;
+	esac
+}
 
 # --- Who/where enrichment -----------------------------------------------------
 # Adds {"tredy_context":{os_user,hostname,git_repo,git_remote,git_branch}} so a risk
 # owner can see who ran the held command and in which repo. Best effort: any failure
 # posts the original payload unchanged, and git lookups are capped at ~300ms total.
-
-# JSON string body: escape backslash and quote, drop control characters.
-json_escape() {
-	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'
-}
-
-# Run a command, killing it after 0.3s. The watchdog's output goes to /dev/null so
-# a command substitution around this never waits for the sleep.
-run_bounded() {
-	"$@" &
-	cmd_pid=$!
-	(sleep 0.3 && kill "${cmd_pid}") >/dev/null 2>&1 &
-	watch_pid=$!
-	wait "${cmd_pid}" 2>/dev/null
-	kill "${watch_pid}" >/dev/null 2>&1
-	return 0
-}
 
 # Prints three lines: repo toplevel, branch, origin URL (empty lines when unknown).
 git_lookup() {
@@ -332,7 +371,7 @@ enrich_payload() {
 	git_branch=""
 	git_remote=""
 	if [ -n "${cwd}" ] && [ -d "${cwd}" ] && command -v git >/dev/null 2>&1; then
-		git_out=$(GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 run_bounded git_lookup "${cwd}") || git_out=""
+		git_out=$(GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 run_bounded 0.3 git_lookup "${cwd}") || git_out=""
 		if [ -n "${git_out}" ]; then
 			toplevel=$(printf '%s\n' "${git_out}" | sed -n '1p')
 			git_branch=$(printf '%s\n' "${git_out}" | sed -n '2p')
@@ -355,21 +394,26 @@ enrich_payload() {
 	printf '{"tredy_context":%s%s%s' "${ctx}" "${separator}" "${rest}"
 }
 
-enriched=$(enrich_payload 2>/dev/null) || enriched=""
-case "${enriched}" in
-	"{\"tredy_context\":"*) payload="${enriched}" ;;
-esac
-
+# Sends the check and prints Tredy's answer, then its HTTP status on a line of its own.
 # Pipe the payload instead of passing it via -d, which would treat a leading @ as a filename.
-reply=$(
-	printf '%s' "${payload}" | curl -sS -m 3 \
-		-H "Authorization: Bearer ${TREDY_API_KEY}" \
+post_check() {
+	printf '%s' "${payload}" | tredy_curl -m 3 \
 		-H "Content-Type: application/json" \
 		--data-binary @- \
 		-w '\n%{http_code}' \
 		"${base}/api/v1/claude-code/runtime/check" \
 		2>/dev/null
-) || not_checked "unreachable"
+}
+
+# --- Run ---------------------------------------------------------------------------
+local_decision=""
+start_local_decision
+if [ "${local_decision}" = "block" ]; then
+	apply_local_decision
+fi
+
+build_check || not_checked "${check_problem}"
+reply=$(post_check) || not_checked "unreachable"
 status=$(printf '%s' "${reply}" | tail -n 1)
 response=$(printf '%s' "${reply}" | sed '$d')
 case "${status}" in

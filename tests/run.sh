@@ -16,12 +16,14 @@ trap '[ -z "${stub_pid}" ] || kill "${stub_pid}" 2>/dev/null' EXIT
 hash=$(printf 'ab%.0s' {1..32})
 closed="http://127.0.0.1:1"
 failures=0
+passed=0
 cases=0
 
 check() { # name, what was got, a pattern it must match
 	# shellcheck disable=SC2053
 	if [[ "$2" == $3 ]]; then
 		printf 'ok    %s\n' "$1"
+		passed=$((passed + 1))
 	else
 		printf 'FAIL  %s\n      got:      %s\n      expected: %s\n' "$1" "$2" "$3"
 		failures=$((failures + 1))
@@ -32,12 +34,13 @@ sha256() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-64
 }
 
-fresh() { # url, key: a new, empty cache, and a server with its usual answers.
+fresh() { # url, key: a new, empty cache, and a server with its usual answers, once earlier requests are in.
+	sleep 0.5
 	cases=$((cases + 1))
 	data="${work}/data-${cases}"
 	mkdir "${data}" || exit 1
 	file="${data}/bundle-$(printf '%s\n%s' "$1" "$2" | sha256).json"
-	for name in log bundle-status check-status check; do : >"${server}/${name}"; done
+	for name in log auth bundle bundle-status bundle-etag check check-status check-delay; do : >"${server}/${name}"; done
 }
 
 synced() { # url, key: as after a sync a moment ago, so no refresh is due.
@@ -46,10 +49,19 @@ synced() { # url, key: as after a sync a moment ago, so no refresh is due.
 	date +%s >"${file}.tried"
 }
 
+due() { echo 0 >"${file}.tried"; } # The next action asks for the bundle again.
+
+aged() { # hours: as if the last answer that confirmed the cached bundle was that long ago.
+	node -e 'const t = Date.now() / 1000 - process.argv[2] * 3600; require("node:fs").utimesSync(process.argv[1], t, t)' "${file}" "$1"
+}
+
+raw() { # script, url, key, path: the hook, with its input on stdin
+	env -i PATH="$4" HOME="${work}/home" CLAUDE_PLUGIN_DATA="${data}" \
+		CLAUDE_PLUGIN_OPTION_TREDY_URL="$2" CLAUDE_PLUGIN_OPTION_API_KEY="$3" "${scripts}/$1"
+}
 hook() { # script, url, key, path, hook event, tool, tool_use_id
 	printf '{"hook_event_name":"%s","tool_name":"%s","tool_use_id":"%s","session_id":"s","cwd":"/","tool_input":{"command":"echo hi","file_path":"/tmp/x","content":"the text"}}' "$5" "$6" "$7" |
-		env -i PATH="$4" HOME="${work}/home" CLAUDE_PLUGIN_DATA="${data}" \
-			CLAUDE_PLUGIN_OPTION_TREDY_URL="$2" CLAUDE_PLUGIN_OPTION_API_KEY="$3" "${scripts}/$1"
+		raw "$1" "$2" "$3" "$4"
 }
 pre() { hook tredy-pretool.sh "$1" "$2" "${PATH}" PreToolUse "$3" "$4"; } # url, key, tool, tool_use_id
 post() { hook tredy-posttool.sh "$1" "$2" "${PATH}" "$3" "$4" "$5"; }     # url, key, event, tool, tool_use_id
@@ -59,6 +71,10 @@ requests() { # What the server got, once the hook's background requests are in.
 	cat "${server}/log"
 }
 
+count() { # text, pattern: the lines that have it
+	printf '%s\n' "$1" | grep -c "$2"
+}
+
 deny='*"permissionDecision":"deny"*'
 ask='*"permissionDecision":"ask"*'
 unchecked='{"systemMessage":"Tredy: action not checked (unreachable)"}'
@@ -66,9 +82,14 @@ unchecked='{"systemMessage":"Tredy: action not checked (unreachable)"}'
 echo "# Tredy can't be reached, the rules were synced before"
 synced "${closed}" key-one
 check "a block rule stops the command" "$(pre "${closed}" key-one Bash t1)" "${deny}"
-check "its message names the rule" "$(pre "${closed}" key-one Bash t1)" '*Tredy blocked this action. Rule: Example: no shell commands.*'
+pre "${closed}" key-one Bash t1 >/dev/null 2>&1
+check "and the hook ends normally" "$?" 0
+check "and says nothing else" "$(pre "${closed}" key-one Bash t1 2>&1 | grep -c .)" 1
+check "its message has the rule and the reason" "$(pre "${closed}" key-one Bash t1)" \
+	'*"Tredy blocked this action. Rule: Example: no shell commands. Made-up reason."*'
 check "a hold rule asks a person" "$(pre "${closed}" key-one Write t1)" "${ask}"
 check "an action no rule stops goes ahead silently" "$(pre "${closed}" key-one Read t1)" '{}'
+check "a rule with an exception for a kind of data, or for a department, is left to Tredy" "$(pre "${closed}" key-one Edit t1)" '{}'
 check "another key doesn't read these rules" "$(pre "${closed}" key-two Bash t1)" "${unchecked}"
 check "another address doesn't read these rules" "$(pre "http://127.0.0.1:2" key-one Bash t1)" "${unchecked}"
 
@@ -78,12 +99,11 @@ done
 check "without node, the hook does what it did before" \
 	"$(hook tredy-pretool.sh "${closed}" key-one "${work}/bin" PreToolUse Bash t1)" "${unchecked}"
 
-touch -t 202001010000 "${file}"
-check "old rules still count" "$(pre "${closed}" key-one Bash t1)" "${deny}"
-: >"${file}.refused"
-check "but not a day after Tredy refused the key" "$(pre "${closed}" key-one Bash t1)" "${unchecked}"
-touch "${file}"
-check "within that day they do" "$(pre "${closed}" key-one Bash t1)" "${deny}"
+aged 10000
+due
+check "rules of any age count while Tredy can't be reached" "$(pre "${closed}" key-one Bash t1)" "${deny}"
+sleep 0.5
+check "and still do after asking for new ones" "$(pre "${closed}" key-one Bash t1)" "${deny}"
 echo '{"hash":' >"${file}"
 check "a damaged cache never stops a command" "$(pre "${closed}" key-one Bash t1)" "${unchecked}"
 
@@ -100,11 +120,27 @@ fresh "${url}" key-one
 check "the first action fetches the rules and is decided by them" "$(pre "${url}" key-one Bash t1)" "${deny}"
 got=$(requests)
 check "the cache is for this user only" "$(find "${data}" -type f ! -perm 600)" ""
-check "a stop is reported once, with the rules' hash" "$(printf '%s' "${got}" | grep -v /policy/bundle)" \
+check "a stop is reported once, with the rules' hash" "$(printf '%s' "${got}" | grep /ack)" \
 	"POST /api/v1/claude-code/runtime/ack  {\"tool_use_id\":\"t1\",\"outcome\":\"stopped\",\"bundle_hash\":\"${hash}\",\"hook_version\":\"20*\"}"
 
 synced "${url}" key-one
-echo 0 >"${file}.tried"
+echo 2500 >"${server}/check-delay"
+started=$(date +%s)
+check "a block here doesn't wait for Tredy" "$(pre "${url}" key-one Bash t1)" "${deny}"
+check "(it took less than 2 seconds)" "$(($(date +%s) - started))" '[01]'
+got=$(requests)
+check "Tredy is then sent one check" "$(count "${got}" '/runtime/check .*"tool_use_id":"t1"')" 1
+check "and one report" "$(count "${got}" '/ack ')" 1
+
+for id in '' ',"tool_use_id":""' ',"tool_use_id":7'; do
+	synced "${url}" key-one
+	check "a call without a usable id is stopped too (${id:-none})" \
+		"$(printf '{"tool_name":"Bash"%s}' "${id}" | raw tredy-pretool.sh "${url}" key-one "${PATH}")" "${deny}"
+	check "and isn't reported under a made-up one" "$(count "$(requests)" '/ack ')" 0
+done
+
+synced "${url}" key-one
+due
 check "an allow is silent" "$(pre "${url}" key-one Read t1)" '{}'
 pre "${url}" key-one Read t1 >/dev/null
 got=$(requests)
@@ -114,14 +150,49 @@ check "an allow still asks Tredy" "$(printf '%s\n' "${got}" | grep -c /runtime/c
 check "an allow sends no report" "$(printf '%s\n' "${got}" | grep -c /ack)" 0
 check "a file's text is never sent" "$(printf '%s\n' "${got}" | grep -c 'the text')" 0
 
-for status in 403 503; do
-	synced "${url}" key-one
-	echo 0 >"${file}.tried"
-	echo "${status}" >"${server}/bundle-status"
+refreshed() { # One action that asks for the bundle, and the wait for the answer.
+	due
 	pre "${url}" key-one Read t1 >/dev/null
 	requests >/dev/null
-	check "a ${status} keeps the cached rules" "$(pre "${url}" key-one Bash t1)" "${deny}"
+}
+
+for status in 403 503; do
+	synced "${url}" key-one
+	echo "${status}" >"${server}/bundle-status"
+	aged 23
+	refreshed
+	check "a ${status} keeps the rules for a day" "$(pre "${url}" key-one Bash t1)" "${deny}"
+	aged 25
+	refreshed
+	check "and then drops them" "$(pre "${url}" key-one Bash t1)" '{}'
 done
+
+synced "${url}" key-one
+aged 25
+refreshed
+echo 503 >"${server}/bundle-status"
+refreshed
+check "a 304 starts the day again" "$(pre "${url}" key-one Bash t1)" "${deny}"
+
+for case in "404" "a newer schema" "not JSON" "another hash than its header"; do
+	synced "${url}" key-one
+	echo 200 >"${server}/bundle-status"
+	case "${case}" in
+		404) echo 404 >"${server}/bundle-status" ;;
+		"a newer schema") sed 's/"schemaVersion": 3/"schemaVersion": 4/' "${here}/bundle.json" >"${server}/bundle" ;;
+		"not JSON") echo '<html>' >"${server}/bundle" ;;
+		*) printf 'cd%.0s' {1..32} >"${server}/bundle-etag" ;;
+	esac
+	refreshed
+	check "the rules are dropped after: ${case}" "$(pre "${url}" key-one Bash t1)" '{}'
+	check "and Tredy is asked" "$(count "$(requests)" /runtime/check)" 2
+done
+
+synced "${url}" key-one
+touch "${file}.new.now"
+touch -t 202001010000 "${file}.new.old"
+refreshed
+check "a cut-off download is swept, one under way isn't" "$(cd "${data}" && echo *.new.*)" '*.new.now'
 
 synced "${url}" key-one
 check "a hold here is stricter than Tredy's allow" "$(pre "${url}" key-one Write t2)" "${ask}"
@@ -154,9 +225,41 @@ echo 403 >"${server}/check-status"
 check "a refused key is said on an allow" "$(pre "${url}" key-one Read t6)" '*not checked (key_refused)*'
 check "a refused key doesn't lift a hold" "$(pre "${url}" key-one Write t6)" "${ask}"
 
+echo "# The local check fails, so only Tredy decides"
+synced "${url}" key-one
+check "input that isn't JSON" "$(echo 'not json' | raw tredy-pretool.sh "${url}" key-one "${PATH}")" '*not checked (unreadable_input)*'
+sed 's/"schemaVersion": 3/"schemaVersion": 4/' "${here}/bundle.json" >"${file}"
+check "cached rules of another schema" "$(pre "${url}" key-one Bash t7)" '{}'
+check "and Tredy is asked" "$(count "$(requests)" /runtime/check)" 1
+mkdir "${work}/scripts"
+cp "${scripts}"/* "${work}/scripts/"
+for body in 'throw new Error("made up")' 'for (;;);'; do
+	synced "${url}" key-one
+	echo "exports.evaluate = () => { ${body} };" >"${work}/scripts/tredy-evaluate.cjs"
+	started=$(date +%s)
+	check "an evaluator that does: ${body}" "$(scripts="${work}/scripts" pre "${url}" key-one Bash t8)" '{}'
+	check "(it took less than 5 seconds)" "$(($(date +%s) - started))" '[0-4]'
+	check "and Tredy is asked" "$(count "$(requests)" /runtime/check)" 1
+done
+
+echo "# The key"
+key='key-"one\two'
+fresh "${url}" "${key}"
+mkdir "${work}/spy"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>"%s"\nexec "%s" "$@"\n' "${work}/arguments" "$(command -v curl)" >"${work}/spy/curl"
+chmod +x "${work}/spy/curl"
+hook tredy-pretool.sh "${url}" "${key}" "${work}/spy:${PATH}" PreToolUse Write t9 >/dev/null
+requests >/dev/null
+hook tredy-posttool.sh "${url}" "${key}" "${work}/spy:${PATH}" PostToolUse Write t9
+hook tredy-posttool.sh "${url}" "${key}" "${work}/spy:${PATH}" PostToolUse Read t9
+requests >/dev/null
+check "curl ran for the rules, the check, both reports and the after-action report" "$(grep -c . "${work}/arguments")" 5
+check "the key is never in its arguments" "$(grep -c key- "${work}/arguments")" 0
+check "Tredy gets the key as it is" "$(sort -u "${server}/auth")" 'Bearer key-"one\\two'
+
 echo
 if [ "${failures}" -gt 0 ]; then
 	echo "${failures} failed"
 	exit 1
 fi
-echo "all passed"
+echo "all ${passed} passed"
