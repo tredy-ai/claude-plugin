@@ -132,6 +132,7 @@ a rule for a service|only(1, { scope: { type: "service", id: "7" } })|${unchecke
 a rule for a kind of data|only(1, { dataCategories: ["personal"] })|${unchecked}
 an exception for a kind of data|only(1, { exceptions: [{ id: "a", dataCategory: "public", expiresAt: "${later}" }] })|${unchecked}
 an exception for a department|only(1, { exceptions: [{ id: "a", action: "Bash", departmentId: "7", expiresAt: "${later}" }] })|${unchecked}
+an exception for a kind of data and this tool|only(1, { exceptions: [{ id: "a", action: "Bash", dataCategory: "public", expiresAt: "${later}" }] })|${unchecked}
 but not for a rule that stops nothing|only(1, { ${department}, decision: "allow" })|{}
 but not for a rule that only watches|only(1, { ${department}, mode: "watch" })|{}
 but not for a rule for another tool|only(1, { ${department}, actions: ["Edit"] })|{}
@@ -140,6 +141,17 @@ EOF
 synced "${closed}" key-one
 rules "bundle.rules.push({ ...bundle.rules.find(rule => rule.id === 1), id: 9, ${department} })" >"${file}"
 check "a block here stands when another rule is left to Tredy" "$(pre "${closed}" key-one Bash t1)" "${deny}"
+
+while IFS='|' read -r what exception; do
+	synced "${closed}" key-one
+	rules "only(1, { exceptions: [{ id: \"a\", ${exception} }] })" >"${file}"
+	check "decided here: an exception ${what}" "$(pre "${closed}" key-one Bash t1)" "${deny}"
+done <<EOF
+for a kind of data that has expired|dataCategory: "public", expiresAt: "2020-01-01T00:00:00.000Z"
+for a department that has expired|action: "Bash", departmentId: "7", expiresAt: "2020-01-01T00:00:00.000Z"
+for a kind of data and another tool|action: "Write", dataCategory: "public", expiresAt: "${later}"
+for a kind of data without an end date|dataCategory: "public"
+EOF
 
 synced "${closed}" key-one
 slow_node 1.2
