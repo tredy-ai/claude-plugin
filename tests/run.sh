@@ -13,7 +13,7 @@ mkdir "${server}" "${work}/home" "${work}/bin" || exit 1
 stub_pid=""
 trap '[ -z "${stub_pid}" ] || kill "${stub_pid}" 2>/dev/null' EXIT
 
-hash=$(printf 'ab%.0s' {1..32})
+hash=$(sed -n 's/^  "hash": "\(.*\)"$/\1/p' "${here}/bundle.json")
 closed="http://127.0.0.1:1"
 failures=0
 passed=0
@@ -49,13 +49,15 @@ synced() { # url, key: as after a sync a moment ago, so no refresh is due.
 	date +%s >"${file}.tried"
 }
 
-rules() { # JavaScript that changes `bundle`; only(id, change) keeps one rule, changed. Prints the made-up rules after it.
+rules() { # JavaScript that changes `bundle`; only(id, change) keeps one rule, changed. Prints the made-up rules after it,
+	# with the hash that belongs to them.
 	node -e '
 		const bundle = require(process.argv[1]);
 		const only = (id, change) => (bundle.rules = bundle.rules.filter(rule => rule.id === id).map(rule => ({ ...rule, ...change })));
 		eval(process.argv[2]);
+		bundle.hash = require(process.argv[3]).bundleHash(bundle);
 		console.log(JSON.stringify(bundle));
-	' "${here}/bundle.json" "$1"
+	' "${here}/bundle.json" "$1" "${scripts}/tredy-decide.cjs"
 }
 
 due() { echo 0 >"${file}.tried"; } # The next action asks for the bundle again.
@@ -98,6 +100,12 @@ count() { # text, pattern: the lines that have it
 deny='*"permissionDecision":"deny"*'
 ask='*"permissionDecision":"ask"*'
 unchecked='{"systemMessage":"Tredy: action not checked (unreachable)"}'
+
+echo "# The hash of the rules"
+# The one in bundle.json was made with the server's own code. Make it that way again when the file changes.
+check "is made as Tredy makes it" "$(rules '' | grep -o '"hash":"[^"]*"')" "\"hash\":\"${hash}\""
+check "doesn't depend on when a rule was saved" \
+	"$(rules 'bundle.rules[0].updatedAt = "x"; bundle.compiledAt = "x"' | grep -o '"hash":"[^"]*"')" "\"hash\":\"${hash}\""
 
 echo "# Tredy can't be reached, the rules were synced before"
 synced "${closed}" key-one
@@ -257,13 +265,13 @@ echo 503 >"${server}/bundle-status"
 refreshed
 check "a 304 starts the day again" "$(pre "${url}" key-one Bash t1)" "${deny}"
 
-for page in '<html>portal' '{"signIn":true}'; do
+for page in '<html>portal' '{"signIn":true}' "$(sed 's/"block"/"allow"/' "${here}/bundle.json")"; do
 	synced "${url}" key-one
 	due
 	echo 200 >"${server}/bundle-status"
 	echo "${page}" >"${server}/bundle"
 	echo '<html>portal' >"${server}/check"
-	check "a proxy answers everything with ${page}: the command is stopped" "$(pre "${url}" key-one Bash t1)" "${deny}"
+	check "a proxy answers everything with ${page:0:20}: the command is stopped" "$(pre "${url}" key-one Bash t1)" "${deny}"
 	check "Tredy was asked for the rules" "$(count "$(requests)" /policy/bundle)" 1
 	check "the cached rules are kept" "$(cmp "${here}/bundle.json" "${file}" 2>&1)" ""
 	check "and still stop the command" "$(pre "${url}" key-one Bash t1)" "${deny}"
@@ -272,12 +280,23 @@ for page in '<html>portal' '{"signIn":true}'; do
 	check "but not for longer than a day" "$(find "${data}" -name '*.json')" ""
 done
 
+synced "${url}" key-one
+sed '/^  "rules"/,/^  \],/c\
+  "rules": [],
+' "${here}/bundle.json" >"${file}"
+due
+echo 503 >"${server}/check-status"
+check "cached rules that don't match their hash aren't used" "$(pre "${url}" key-one Bash t1)" '*not checked (server_error)*'
+check "Tredy is asked for all the rules" "$(requests | grep -c 'GET /api/v1/policy/bundle  $')" 1
+check "and they are back" "$(cmp "${here}/bundle.json" "${file}" 2>&1)" ""
+check "and stop the command" "$(pre "${url}" key-one Bash t1)" "${deny}"
+
 for case in "404" "a newer schema" "a rule it can't read" "another hash than its header"; do
 	synced "${url}" key-one
 	echo 200 >"${server}/bundle-status"
 	case "${case}" in
 		404) echo 404 >"${server}/bundle-status" ;;
-		"a newer schema") sed 's/"schemaVersion": 3/"schemaVersion": 4/' "${here}/bundle.json" >"${server}/bundle" ;;
+		"a newer schema") rules 'bundle.schemaVersion = 4' >"${server}/bundle" ;;
 		"a rule it can't read") rules 'only(1, { kind: "new" })' >"${server}/bundle" ;;
 		*) printf 'cd%.0s' {1..32} >"${server}/bundle-etag" ;;
 	esac
@@ -326,7 +345,7 @@ check "a refused key doesn't lift a hold" "$(pre "${url}" key-one Write t6)" "${
 echo "# The local check fails, so only Tredy decides"
 synced "${url}" key-one
 check "input that isn't JSON" "$(echo 'not json' | raw tredy-pretool.sh "${url}" key-one "${PATH}")" '*not checked (unreadable_input)*'
-sed 's/"schemaVersion": 3/"schemaVersion": 4/' "${here}/bundle.json" >"${file}"
+rules 'bundle.schemaVersion = 4' >"${file}"
 check "cached rules of another schema" "$(pre "${url}" key-one Bash t7)" '{}'
 check "and Tredy is asked" "$(count "$(requests)" /runtime/check)" 1
 mkdir "${work}/scripts"
@@ -343,9 +362,9 @@ done
 echo "# This computer is too slow to check new rules (the evaluator still hangs)"
 for hours in 23 25; do
 	synced "${url}" key-one
-	sed 's/"hash": "ab/"hash": "cd/' "${here}/bundle.json" >"${server}/bundle"
+	rules 'bundle.rules.pop()' >"${server}/bundle"
 	echo 200 >"${server}/bundle-status"
-	sed -n 's/.*"hash": "\(.*\)".*/\1/p' "${server}/bundle" >"${server}/bundle-etag"
+	sed 's/.*"hash":"\([^"]*\)".*/\1/' "${server}/bundle" >"${server}/bundle-etag"
 	aged "${hours}"
 	due
 	scripts="${work}/scripts" pre "${url}" key-one Read t1 >/dev/null

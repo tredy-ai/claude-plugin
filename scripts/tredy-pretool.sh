@@ -220,7 +220,7 @@ decide_locally() {
 #            can't use (such as one made for a newer hook), or a Tredy that has no bundles.
 #   keep     Tredy can't be reached: the cached one stays, however old it is.
 # Anything else (Tredy can't build the bundle now, or refuses the key, or a proxy answered with a page of its own, or
-# this computer was too slow to check the new one) keeps it until a day after the last store or confirm, which is the file's time, and then drops it.
+# the new one was damaged on its way, or this computer was too slow to check the new one) keeps it until a day after the last store or confirm, which is the file's time, and then drops it.
 # ponytail: one day, fixed.
 bundle_fate() {
 	answer="$1"

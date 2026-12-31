@@ -35,8 +35,10 @@ The copy is fetched with your first action and kept in the plugin's data folder,
 | Tredy's answer | What happens to the copy |
 | --- | --- |
 | No answer | It stays in use, however old it is. |
-| An error, such as Tredy not being able to put the rules together, or a refused key. Also when something else answers, such as a proxy's sign-in page, or your computer is too slow to check new rules | It stays in use until a day after Tredy last confirmed it, and is then deleted. |
+| An error, such as Tredy not being able to put the rules together, or a refused key. Also when something else answers, such as a proxy's sign-in page, or the rules arrive damaged, or your computer is too slow to check new rules | It stays in use until a day after Tredy last confirmed it, and is then deleted. |
 | Rules this version of the plugin can't read, or no such service | It is deleted at once. Update the plugin if this lasts. |
+
+A copy that was changed or damaged on your computer isn't used, and is replaced with the next request.
 
 Without a copy, only Tredy checks.
 

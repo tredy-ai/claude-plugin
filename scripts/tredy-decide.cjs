@@ -9,16 +9,41 @@
 //   node tredy-decide.cjs --check <file> <headers>  Prints "usable" when the file is a bundle this hook can use, and
 //                                                 the one the answer's headers name; "unusable" when it is another
 //                                                 bundle; "no bundle" when it is something else, such as a proxy's
-//                                                 page. Nothing means the check itself didn't finish.
+//                                                 page or a damaged bundle. Nothing means the check itself didn't finish.
 "use strict";
 
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const { evaluate } = require("./tredy-evaluate.cjs");
 
-/** Throws for anything that isn't a bundle with a hash. The evaluator checks the version and the rules. */
+/** JSON with sorted keys, so that the same content is always the same text. */
+function sortedJson(value) {
+	if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+	if (Array.isArray(value)) return `[${value.map(sortedJson).join(",")}]`;
+	const members = Object.keys(value).sort();
+	return `{${members.map(key => `${JSON.stringify(key)}:${sortedJson(value[key])}`).join(",")}}`;
+}
+
+/**
+ * The hash a bundle must have, made the way Tredy makes it: of what decides an action, so without the times and the
+ * stored version. When the two ways differ, no bundle is ever used here.
+ */
+function bundleHash({ schemaVersion, organizationId, catalogVersion, rules, sanctionedInstances, index }) {
+	const content = {
+		schemaVersion,
+		organizationId,
+		catalogVersion,
+		rules: rules.map(({ updatedAt, ...rule }) => rule),
+		sanctionedInstances,
+		index,
+	};
+	return createHash("sha256").update(sortedJson(content)).digest("hex");
+}
+
+/** Throws when the cached file was changed or damaged. The evaluator checks the version and the rules. */
 function readBundle(path) {
 	const bundle = JSON.parse(fs.readFileSync(path, "utf8"));
-	if (!/^[0-9a-f]{64}$/.test(bundle.hash)) throw new Error("not a bundle");
+	if (bundle.hash !== bundleHash(bundle)) throw new Error("not the rules its hash names");
 	return bundle;
 }
 
@@ -99,19 +124,19 @@ function messageFor(decision, result, bundle) {
 
 /** What a downloaded file is: "usable", "unusable" or "no bundle". */
 function check(path, headersPath) {
-	let version;
+	let bundle;
 	try {
-		version = JSON.parse(fs.readFileSync(path, "utf8")).schemaVersion;
+		bundle = JSON.parse(fs.readFileSync(path, "utf8"));
 	} catch {}
-	if (version === undefined) return "no bundle";
+	if (bundle?.schemaVersion === undefined) return "no bundle";
 	try {
-		const bundle = readBundle(path);
 		evaluateHere("Bash", bundle);
-		const named = /^etag:.*?([0-9a-f]{64})/im.exec(fs.readFileSync(headersPath, "utf8"))?.[1];
-		return !named || named === bundle.hash ? "usable" : "unusable";
 	} catch {
 		return "unusable";
 	}
+	const named = /^etag:.*?([0-9a-f]{64})/im.exec(fs.readFileSync(headersPath, "utf8"))?.[1];
+	if (named && named !== bundle.hash) return "unusable";
+	return bundle.hash === bundleHash(bundle) ? "usable" : "no bundle";
 }
 
 function main() {
@@ -146,4 +171,5 @@ function main() {
 	process.stdout.write(`${decision}\n${bundle.hash}\n${toolUseId}\n${JSON.stringify(output)}\n`);
 }
 
-main();
+if (require.main === module) main();
+else module.exports = { bundleHash }; // For the tests.
