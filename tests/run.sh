@@ -239,7 +239,11 @@ check "a file's text is never sent" "$(printf '%s\n' "${got}" | grep -c 'the tex
 
 synced "${url}" key-one
 rules "only(1, { ${department} })" >"${file}"
+due
 check "a rule left to Tredy, and Tredy allows" "$(pre "${url}" key-one Bash t1)" '{}'
+check "and a refresh still names the rules it has" "$(requests | grep -c 'GET /api/v1/policy/bundle "[0-9a-f]*"')" 1
+synced "${url}" key-one
+rules "only(1, { ${department} })" >"${file}"
 echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"from Tredy"}}' >"${server}/check"
 check "a rule left to Tredy, and Tredy blocks" "$(pre "${url}" key-one Bash t1)" '*"deny"*from Tredy*'
 

@@ -47,8 +47,8 @@ base="${TREDY_URL%/}"
 
 # One line Claude Code shows the person, so a check that didn't happen is never silent.
 # Tredy being down blocks nothing by itself: this exits 0 with no decision.
-# With a decision made here, that one stands instead. An allow made here with every rule is silent while Tredy can't be
-# reached, but not when Tredy can't be asked until someone changes something.
+# With a decision made here, that one stands instead. An allow made here with every rule is silent while Tredy
+# can't be reached, but not when Tredy can't be asked until someone changes something.
 not_checked() {
 	case "$1" in
 		key_refused | no_jq_or_python3) server="needs_fixing" ;;
@@ -220,8 +220,8 @@ decide_locally() {
 #            can't use (such as one made for a newer hook), or a Tredy that has no bundles.
 #   keep     Tredy can't be reached: the cached one stays, however old it is.
 # Anything else (Tredy can't build the bundle now, or refuses the key, or a proxy answered with a page of its own, or
-# the new one was damaged on its way, or this computer was too slow to check the new one) keeps it until a day after the last store or confirm, which is the file's time, and then drops it.
-# ponytail: one day, fixed.
+# the new one was damaged on its way, or this computer was too slow to check it) keeps it until a day after the last
+# store or confirm, which is the file's time, and then drops it. ponytail: one day, fixed.
 bundle_fate() {
 	answer="$1"
 	if [ "${answer}" = "200" ]; then
