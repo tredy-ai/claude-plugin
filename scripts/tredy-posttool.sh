@@ -7,13 +7,23 @@
 # TREDY_URL must be the API origin (local: http://localhost:3001), not the Vite app.
 set -u
 
-TREDY_HOOK_VERSION="2026-09-14.1"
+TREDY_HOOK_VERSION="2026-12-27.1"
 
+# tredy.env fills in only what isn't set already: a managed rollout passes TREDY_URL and
+# TREDY_API_KEY on the hook's command line, and an old personal tredy.env must not override them.
 if [ -f "${HOME}/.claude/tredy.env" ]; then
+	tredy_preset_url="${TREDY_URL:-}"
+	tredy_preset_key="${TREDY_API_KEY:-}"
 	set -a
 	# shellcheck disable=SC1090
 	. "${HOME}/.claude/tredy.env" >/dev/null 2>&1
 	set +a
+	if [ -n "${tredy_preset_url}" ]; then
+		TREDY_URL="${tredy_preset_url}"
+	fi
+	if [ -n "${tredy_preset_key}" ]; then
+		TREDY_API_KEY="${tredy_preset_key}"
+	fi
 fi
 
 # Installed as the Tredy plugin for Claude: Claude Code passes the install settings as
