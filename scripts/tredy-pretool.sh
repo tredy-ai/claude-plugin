@@ -47,8 +47,8 @@ base="${TREDY_URL%/}"
 
 # One line Claude Code shows the person, so a check that didn't happen is never silent.
 # Tredy being down blocks nothing by itself: this exits 0 with no decision.
-# With a decision made here, that one stands instead. An allow made here with every rule is silent while Tredy
-# can't be reached, but not when Tredy can't be asked until someone changes something.
+# With a decision made here, that one stands instead. A complete allow made here (a file read that no rule could
+# stop) is silent while Tredy can't be reached, but not when Tredy can't be asked until someone changes something.
 not_checked() {
 	case "$1" in
 		key_refused | no_jq_or_python3) server="needs_fixing" ;;
@@ -133,7 +133,8 @@ unsent_fingerprint() {
 
 # Names who decides, "local" or "server", from local_decision (block, hold, allow, partial or empty) and the server's
 # answer: deny, ask, allow, no_answer (not reached) or needs_fixing (can't be asked until someone changes something).
-# Partial is an allow that left out a rule which might stop the action, so it never stands in for Tredy's answer.
+# Partial is an allow that left out a rule or a built-in protection which might stop the action, so it never stands
+# in for Tredy's answer.
 # The stricter one wins. When both hold, it is the server's: its hold is the one Tredy lists and follows up.
 # ponytail: strictest of the two. The alternatives are "local only" (never asks, so Tredy lists nothing the hook
 # decided) and "server only" (as before the bundle: nothing is stopped while Tredy can't be reached).

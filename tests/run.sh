@@ -156,10 +156,26 @@ an exception for a kind of data and this tool|only(1, { exceptions: [{ id: "a", 
 an exception for a department and this kind of instance|only(1, { exceptions: [{ id: "a", instance: "unsanctioned", departmentId: "7", expiresAt: "${later}" }] })|${unchecked}
 the same, when the rules sanction this tool|bundle.sanctionedInstances = ["claude"]; only(1, { exceptions: [{ id: "a", instance: "sanctioned", departmentId: "7", expiresAt: "${later}" }] })|${unchecked}
 an exception for a kind of data and this host|only(1, { exceptions: [{ id: "a", host: "Claude", dataCategory: "public", expiresAt: "${later}" }] })|${unchecked}
-but not for a rule that stops nothing|only(1, { ${department}, decision: "allow" })|{}
-but not for a rule that only watches|only(1, { ${department}, mode: "watch" })|{}
+EOF
+
+# Tredy's built-in protections read the command or the path, and only a file read has none.
+for tool in Bash Write Edit; do
+	synced "${closed}" key-one
+	rules 'only(4, {})' >"${file}"
+	check "left to Tredy, and that is said: ${tool} when no rule stops it, for Tredy's built-in protections" \
+		"$(pre "${closed}" key-one "${tool}" t1)" "${unchecked}"
+done
+reads="actions: [\"Read\"], ${department}"
+while IFS='|' read -r what change expected; do
+	synced "${closed}" key-one
+	rules "${change}" >"${file}"
+	check "a file read, ${what}" "$(pre "${closed}" key-one Read t1)" "${expected}"
+done <<EOF
+left to Tredy, and that is said: a rule for a department|only(1, { ${reads} })|${unchecked}
+but not for a rule that stops nothing|only(1, { ${reads}, decision: "allow" })|{}
+but not for a rule that only watches|only(1, { ${reads}, mode: "watch" })|{}
 but not for a rule for another tool|only(1, { ${department}, actions: ["Edit"] })|{}
-but not for a rule for another channel|only(1, { ${department}, channels: ["mcp"] })|{}
+but not for a rule for another channel|only(1, { ${reads}, channels: ["mcp"] })|{}
 EOF
 synced "${closed}" key-one
 rules "bundle.rules.push({ ...bundle.rules.find(rule => rule.id === 1), id: 9, ${department} })" >"${file}"

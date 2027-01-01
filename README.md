@@ -69,7 +69,7 @@ Your API key is kept in Claude Code's credential store, not in a settings file.
 
 ## If Tredy can't be reached
 
-Your computer keeps deciding with its copy of the rules: a block still stops the action, a hold still asks you, and anything else goes ahead. There is no message for an action that goes ahead this way, unless a rule that only Tredy can check might have stopped it. Then Claude Code says that the action wasn't checked. What your computer decided meanwhile isn't sent later.
+Your computer keeps deciding with its copy of the rules: a block still stops the action, a hold still asks you, and anything else goes ahead. When a shell command, a file write or a file edit goes ahead this way, Claude Code says that the action wasn't checked: Tredy's built-in protections look at the command or the file's path, and only Tredy can do that. A file read goes ahead without a message, unless a rule that only Tredy can check might have stopped it. What your computer decided meanwhile isn't sent later.
 
 Without a copy of the rules, or without `node`, the action goes ahead without a check, and Claude Code says so. Tredy counts as unavailable when it doesn't answer within 3 seconds. If the key or the address is missing, nothing is checked.
 

@@ -4,8 +4,8 @@
 //
 //   node tredy-decide.cjs <bundle> < hook-input   Prints four lines: allow, hold, block or partial; the
 //                                                 bundle's hash; the call's tool_use_id (may be empty); the JSON for
-//                                                 Claude Code. Partial: no rule stops the call here, but one that
-//                                                 only Tredy can evaluate might.
+//                                                 Claude Code. Partial: no rule stops the call here, but a rule
+//                                                 or a built-in protection that only Tredy can evaluate might.
 //   node tredy-decide.cjs --check <file> <headers>  Prints "usable" when the file is a bundle this hook can use, and
 //                                                 the one the answer's headers name; "unusable" when it is another
 //                                                 bundle; "no bundle" when it is something else, such as a proxy's
@@ -64,7 +64,8 @@ function mightApply(exception, rule, event, bundle, now) {
 
 /**
  * Whether this computer can't evaluate a rule the way it is meant, because the rule needs something eventFor() doesn't
- * know. Such a rule is left out here, and only Tredy decides it. All of them:
+ * know. Such a rule is left out here, and only Tredy decides it. Tredy's built-in protections aren't rules in the
+ * bundle, so they aren't asked about here: evaluateHere() leaves them to Tredy by the tool. All of the rules:
  * - an exception that might apply, for a kind of data or for a department: it would never apply here, so the rule
  *   would stop what the exception lets through;
  * - a rule for a kind of data: it would never match here.
@@ -79,8 +80,10 @@ function onlyTredyCanEvaluate(rule, event, bundle, now) {
 const stops = result => result.decision === "approve" || result.decision === "block";
 
 /**
- * The evaluator's result, and whether it is partial: nothing stops the call here, but a rule would if the data, the
- * actor and their department were the ones it is about. That is asked by evaluating the rules without those limits.
+ * The evaluator's result, and whether it is partial: nothing stops the call here, but Tredy might. Either a rule would
+ * stop it if the data, the actor and their department were the ones it is about, which is asked by evaluating the rules
+ * without those limits. Or the tool is one that Tredy's built-in protections cover (destructive commands, force pushes,
+ * writes to secrets files or to the hook itself): every tool the hook checks except Read.
  */
 function evaluateHere(toolName, bundle) {
 	const now = Date.now();
@@ -95,7 +98,9 @@ function evaluateHere(toolName, bundle) {
 			exceptions: rule.exceptions.filter(each => !mightApply(each, rule, event, bundle, now)),
 		}))
 	);
-	return { ...result, partial: !stops(result) && stops(widest) };
+	// Tredy's built-in protections read the command or the path, so only Tredy can allow these tools completely.
+	// They aren't looked up in the bundle: Tredy applies them also when it has no rule for them.
+	return { ...result, partial: !stops(result) && (toolName !== "Read" || stops(widest)) };
 }
 
 /**
